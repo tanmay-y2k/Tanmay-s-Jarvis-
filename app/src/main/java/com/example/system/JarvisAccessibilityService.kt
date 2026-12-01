@@ -5,11 +5,12 @@ import android.view.accessibility.AccessibilityEvent
 import java.lang.ref.WeakReference
 
 /**
- * Optional AccessibilityService used exclusively to open Android's native Power Menu dialog
- * when the user says "open power menu".
+ * Optional AccessibilityService used exclusively for explicit user-requested global system actions:
+ * - "open power menu" -> GLOBAL_ACTION_POWER_DIALOG
+ * - "open recent apps" -> GLOBAL_ACTION_RECENTS
+ * - "close this app" / "go home" -> GLOBAL_ACTION_HOME / GLOBAL_ACTION_BACK
  *
- * NOTE: Android does not permit normal apps to directly power off or power on a device.
- * Opening the system power dialog is the official, policy-respecting accessibility action.
+ * Privacy guarantee: Thia NEVER inspects, stores, or uploads screen content.
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -19,12 +20,10 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally no-op: Jarvis never inspects or collects screen content.
+        // Intentionally no-op: Thia never inspects or collects screen content.
     }
 
-    override fun onInterrupt() {
-        // Nothing to clean up
-    }
+    override fun onInterrupt() = Unit
 
     override fun onDestroy() {
         if (instanceRef?.get() === this) {
@@ -39,13 +38,24 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         fun isConnected(): Boolean = instanceRef?.get() != null
 
-        /**
-         * Triggers Android's native Power Menu overlay (Shutdown / Restart / Emergency).
-         * Returns true if the AccessibilityService is active and handled the action.
-         */
         fun openPowerMenu(): Boolean {
             val service = instanceRef?.get() ?: return false
             return service.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+        }
+
+        fun openRecents(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return service.performGlobalAction(GLOBAL_ACTION_RECENTS)
+        }
+
+        fun performHome(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return service.performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+
+        fun performBack(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return service.performGlobalAction(GLOBAL_ACTION_BACK)
         }
     }
 }

@@ -2,8 +2,11 @@ package com.example.music
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -21,30 +24,46 @@ class JarvisMusicService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        // Configure audio attributes so ExoPlayer properly manages audio focus & ducks when Jarvis speaks
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
+        try {
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build()
 
-        val player = ExoPlayer.Builder(this)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true) // Auto-pause if headphones/Bluetooth disconnect
-            .build()
+            val player = ExoPlayer.Builder(this)
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
 
-        // Tapping the lock-screen media notification brings user back to Jarvis
-        val sessionActivityIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-            },
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
+            // Recover gracefully if an audio file on storage is corrupted or unsupported
+            player.addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    Log.e(TAG, "ExoPlayer playback error: ${error.errorCodeName}", error)
+                    if (player.hasNextMediaItem()) {
+                        player.seekToNextMediaItem()
+                        player.prepare()
+                        player.play()
+                    } else {
+                        player.stop()
+                    }
+                }
+            })
 
-        mediaSession = MediaSession.Builder(this, player)
-            .setSessionActivity(sessionActivityIntent)
-            .build()
+            val sessionActivityIntent = PendingIntent.getActivity(
+                this,
+                0,
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+
+            mediaSession = MediaSession.Builder(this, player)
+                .setSessionActivity(sessionActivityIntent)
+                .build()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize MediaSessionService", e)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -59,11 +78,17 @@ class JarvisMusicService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        mediaSession?.run {
-            player.release()
-            release()
-            mediaSession = null
+        runCatching {
+            mediaSession?.run {
+                player.release()
+                release()
+            }
         }
+        mediaSession = null
         super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "JarvisMusicService"
     }
 }

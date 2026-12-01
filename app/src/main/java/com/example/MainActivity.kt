@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -47,6 +49,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.service.JarvisForegroundService
 import com.example.ui.JarvisViewModel
 import com.example.ui.screens.BatteryHelpScreen
+import com.example.ui.screens.CustomCommandsScreen
 import com.example.ui.screens.JarvisCoreScreen
 import com.example.ui.screens.MusicLibraryScreen
 import com.example.ui.screens.NowPlayingScreen
@@ -62,6 +65,7 @@ import com.example.ui.theme.VoidObsidian
 private object Routes {
     const val ONBOARDING = "onboarding"
     const val CORE = "core"
+    const val ROUTINES = "routines"
     const val MUSIC = "music"
     const val NOW_PLAYING = "now_playing"
     const val SETTINGS = "settings"
@@ -76,7 +80,7 @@ private data class TopNavItem(
 )
 
 /**
- * Main entry point for Jarvis Offline Voice Assistant.
+ * Main entry point for THIA Offline Voice Assistant.
  * Uses edge-to-edge rendering, adaptive NavigationBar / NavigationRail, and Navigation Compose.
  */
 class MainActivity : ComponentActivity() {
@@ -88,7 +92,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             JarvisTheme {
-                JarvisRootApp()
+                ThiaRootApp()
             }
         }
     }
@@ -98,9 +102,6 @@ class MainActivity : ComponentActivity() {
         handleResumeIntent(intent)
     }
 
-    /**
-     * When user taps the Android 14+ post-reboot resume notification, immediately start Jarvis!
-     */
     private fun handleResumeIntent(intent: Intent?) {
         if (intent?.getBooleanExtra("auto_start_jarvis", false) == true) {
             JarvisForegroundService.startService(this)
@@ -109,7 +110,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun JarvisRootApp(
+private fun ThiaRootApp(
     viewModel: JarvisViewModel = viewModel()
 ) {
     val navController = rememberNavController()
@@ -121,11 +122,13 @@ private fun JarvisRootApp(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val commandLogs by viewModel.commandLogs.collectAsStateWithLifecycle()
+    val customCommands by viewModel.customCommands.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
 
-    // On very first launch, automatically present the step-by-step permission onboarding wizard
     LaunchedEffect(settings.onboardingCompleted) {
         if (!settings.onboardingCompleted && currentRoute == Routes.CORE) {
             navController.navigate(Routes.ONBOARDING) {
@@ -136,12 +139,15 @@ private fun JarvisRootApp(
 
     val topDestinations = listOf(
         TopNavItem(Routes.CORE, R.string.nav_core, Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
+        TopNavItem(Routes.ROUTINES, R.string.nav_routines, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
         TopNavItem(Routes.MUSIC, R.string.nav_music, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
         TopNavItem(Routes.NOW_PLAYING, R.string.nav_now_playing, Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
         TopNavItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings)
     )
 
-    val showChrome = currentRoute in setOf(Routes.CORE, Routes.MUSIC, Routes.NOW_PLAYING, Routes.SETTINGS)
+    val showChrome = currentRoute in setOf(
+        Routes.CORE, Routes.ROUTINES, Routes.MUSIC, Routes.NOW_PLAYING, Routes.SETTINGS
+    )
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
@@ -243,9 +249,12 @@ private fun JarvisRootApp(
                     composable(Routes.CORE) {
                         JarvisCoreScreen(
                             assistantState = assistantState,
+                            batterySaverMode = settings.batterySaverMode,
+                            wakeWordEnabled = settings.wakeWordEnabled,
                             playbackState = playbackState,
                             recentLogs = commandLogs,
                             onToggleAssistant = { viewModel.toggleAssistant() },
+                            onToggleMicPause = { viewModel.toggleMicPrivacyPause() },
                             onTapOrb = {
                                 if (assistantState.isServiceRunning) {
                                     viewModel.triggerManualListen()
@@ -257,6 +266,17 @@ private fun JarvisRootApp(
                             onOpenNowPlaying = { navigateTopLevel(Routes.NOW_PLAYING) },
                             onTogglePlayPause = { viewModel.togglePlayPause() },
                             onOpenSettings = { navigateTopLevel(Routes.SETTINGS) }
+                        )
+                    }
+
+                    composable(Routes.ROUTINES) {
+                        CustomCommandsScreen(
+                            commands = customCommands,
+                            installedApps = installedApps,
+                            onSaveCommand = { viewModel.saveCustomCommand(it) },
+                            onDeleteCommand = { viewModel.deleteCustomCommand(it) },
+                            onRunCommand = { phrase -> viewModel.executeManualCommand(phrase) },
+                            onRefreshApps = { viewModel.refreshInstalledApps() }
                         )
                     }
 
@@ -298,10 +318,20 @@ private fun JarvisRootApp(
                         SettingsScreen(
                             settings = settings,
                             assistantState = assistantState,
+                            availableVoices = availableVoices,
+                            onToggleWakeWordEnabled = { viewModel.setWakeWordEnabled(it) },
                             onSelectWakeEngine = { viewModel.setWakeWordEngine(it) },
+                            onSelectSpeechEngine = { viewModel.setSpeechEngine(it) },
+                            onSelectSpeechLanguage = { viewModel.setSpeechLanguage(it) },
+                            onSelectResponseLanguage = { viewModel.setResponseLanguage(it) },
                             onSavePorcupineKey = { viewModel.setPorcupineAccessKey(it) },
                             onWakeSensitivityChange = { viewModel.setWakeSensitivity(it) },
+                            onSelectTtsVoice = { viewModel.setTtsVoice(it) },
+                            onSpeechRateChange = { viewModel.setSpeechRate(it) },
+                            onTtsPitchChange = { viewModel.setTtsPitch(it) },
+                            onBatterySaverChange = { viewModel.setBatterySaverMode(it) },
                             onAutoStartBootChange = { viewModel.setAutoStartOnBoot(it) },
+                            onImportCustomPpn = { viewModel.importCustomThiaPpn(it) },
                             onImportVoskZip = { viewModel.importVoskModelZip(it) },
                             onOpenPermissionsWizard = { navController.navigate(Routes.ONBOARDING) },
                             onOpenBatteryHelp = { navController.navigate(Routes.BATTERY_HELP) }

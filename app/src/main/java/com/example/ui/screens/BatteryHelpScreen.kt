@@ -73,40 +73,40 @@ fun BatteryHelpScreen(
             brand = "Xiaomi / Redmi / POCO",
             osName = "MIUI & HyperOS",
             steps = listOf(
-                "1. Open Settings -> Apps -> Manage apps -> Jarvis.",
+                "1. Open Settings -> Apps -> Manage apps -> Thia.",
                 "2. Turn ON \"Autostart\" (or Background autostart).",
                 "3. Tap \"Battery saver\" -> select \"No restrictions\".",
-                "4. Open Recent Apps, long-press the Jarvis card, and tap the Lock icon so MIUI never clears it."
+                "4. Open Recent Apps, long-press the Thia card, and tap the Lock icon so MIUI never clears it."
             )
         ),
         OemGuide(
             brand = "Oppo / Realme / OnePlus",
             osName = "ColorOS / OxygenOS",
             steps = listOf(
-                "1. Open Settings -> Apps -> App management -> Jarvis.",
+                "1. Open Settings -> Apps -> App management -> Thia.",
                 "2. Tap \"Battery usage\" -> enable \"Allow foreground activity\", \"Allow background activity\", and \"Allow auto-launch\".",
-                "3. Go to Settings -> Battery -> More settings -> turn OFF \"Sleep standby optimization\" if Jarvis stops overnight.",
-                "4. Lock Jarvis in the Recent Apps switcher (tap three dots -> Lock)."
+                "3. Go to Settings -> Battery -> More settings -> turn OFF \"Sleep standby optimization\" if Thia stops overnight.",
+                "4. Lock Thia in the Recent Apps switcher (tap three dots -> Lock)."
             )
         ),
         OemGuide(
             brand = "Vivo / iQOO",
             osName = "Funtouch OS & OriginOS",
             steps = listOf(
-                "1. Open Settings -> Apps -> See all apps -> Jarvis -> Battery -> select \"Unrestricted\".",
-                "2. Open iManager -> App manager -> Autostart manager -> enable Jarvis.",
-                "3. Go to Settings -> Battery -> Background power consumption management -> allow high background power for Jarvis.",
-                "4. Lock Jarvis in Recent Apps by pulling down or tapping the card menu -> Lock."
+                "1. Open Settings -> Apps -> See all apps -> Thia -> Battery -> select \"Unrestricted\".",
+                "2. Open iManager -> App manager -> Autostart manager -> enable Thia.",
+                "3. Go to Settings -> Battery -> Background power consumption management -> allow high background power for Thia.",
+                "4. Lock Thia in Recent Apps by pulling down or tapping the card menu -> Lock."
             )
         ),
         OemGuide(
             brand = "Samsung Galaxy",
             osName = "One UI",
             steps = listOf(
-                "1. Open Settings -> Apps -> Jarvis -> Battery -> select \"Unrestricted\".",
-                "2. Go to Settings -> Battery -> Background usage limits -> \"Never auto sleeping apps\" -> tap '+' and add Jarvis.",
-                "3. Turn OFF \"Put unused apps to sleep\" or keep Jarvis in the Never Sleeping list.",
-                "4. On Android 14+, remember to tap the Jarvis reboot alert once after restarting your phone."
+                "1. Open Settings -> Apps -> Thia -> Battery -> select \"Unrestricted\".",
+                "2. Go to Settings -> Battery -> Background usage limits -> \"Never auto sleeping apps\" -> tap '+' and add Thia.",
+                "3. Turn OFF \"Put unused apps to sleep\" or keep Thia in the Never Sleeping list.",
+                "4. On Android 14+, remember to tap the Thia reboot alert once after restarting your phone."
             )
         )
     )
@@ -210,7 +210,7 @@ fun BatteryHelpScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Jarvis listens when your screen is OFF or LOCKED via a foreground microphone service. However, no Android app can run when the phone is completely powered off, and normal apps cannot power the device on or off (saying \"open power menu\" opens Android's shutdown dialog via the optional Accessibility Helper).",
+                        text = "Thia listens when your screen is OFF or LOCKED via a foreground microphone service. However, no Android app can run when the phone is completely powered off, and normal apps cannot power the device on or off (saying \"open power menu\" opens Android's shutdown dialog via the optional Accessibility Helper).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )

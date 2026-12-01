@@ -1,10 +1,29 @@
 package com.example.nlp
 
+enum class SettingsTarget(val label: String) {
+    WIFI("Wi-Fi"),
+    BLUETOOTH("Bluetooth"),
+    LOCATION("Location"),
+    DISPLAY("Display"),
+    APPS("Apps"),
+    NOTIFICATIONS("Notifications"),
+    MAIN("Settings")
+}
+
+enum class BrightnessAction {
+    UP,
+    DOWN,
+    SET
+}
+
 /**
- * Strongly-typed representation of every offline command Jarvis understands.
- * Produced deterministically by [IntentParser] from raw Vosk speech text.
+ * Strongly-typed representation of every offline command Thia understands
+ * in Indian English, Hinglish, and Hindi.
  */
 sealed class JarvisIntent {
+    // 0. Accidental Wake-Up Dismissal ("nothing", "kuch nahi", "never mind")
+    data object DismissWake : JarvisIntent()
+
     // 1. Device Status
     data object TellTime : JarvisIntent()
     data object TellDate : JarvisIntent()
@@ -16,11 +35,34 @@ sealed class JarvisIntent {
     // 3. Phone Calls
     data class CallContact(val contactQuery: String) : JarvisIntent()
 
-    // 4. Screen Control
+    // 4. Screen & Navigation Controls
     data object LockScreen : JarvisIntent()
     data object WakeScreen : JarvisIntent()
+    data object GoHome : JarvisIntent()
+    data object OpenRecents : JarvisIntent()
+    data object CloseCurrentApp : JarvisIntent()
 
-    // 5. Built-In MP3 Player Controls
+    // 5. Smart Application Launcher
+    data class LaunchApp(val appQuery: String) : JarvisIntent()
+
+    // 6. Official System Settings, Brightness, Alarms, Timers & DND
+    data class OpenSystemSettings(val target: SettingsTarget) : JarvisIntent()
+    data class AdjustBrightness(
+        val action: BrightnessAction,
+        val targetPercent: Int? = null
+    ) : JarvisIntent()
+    data class SetAlarm(
+        val hour24: Int,
+        val minute: Int,
+        val label: String? = null
+    ) : JarvisIntent()
+    data class SetTimer(
+        val durationSeconds: Int,
+        val label: String? = null
+    ) : JarvisIntent()
+    data class SetDoNotDisturb(val enabled: Boolean) : JarvisIntent()
+
+    // 7. Built-In MP3 Player Controls
     data class PlaySong(val songQuery: String) : JarvisIntent()
     data object PlayLikedSongs : JarvisIntent()
     data class PlayPlaylist(val playlistQuery: String) : JarvisIntent()
@@ -34,14 +76,16 @@ sealed class JarvisIntent {
     data object LikeCurrentSong : JarvisIntent()
     data object UnlikeCurrentSong : JarvisIntent()
 
-    // 6. Optional Accessibility Power Menu
+    // 8. Optional Accessibility Power Menu
     data object OpenPowerMenu : JarvisIntent()
 
-    // 7. Confirmation / Follow-up (used when a contact name is ambiguous)
+    // 9. Conversational Follow-Ups & Confirmation
     data class ConfirmSelection(val index: Int) : JarvisIntent()
     data object CancelPendingAction : JarvisIntent()
+    data object RepeatLastAction : JarvisIntent()
+    data object Greeting : JarvisIntent()
 
-    // 8. Assistant Utility
+    // 10. Assistant Utility
     data object Help : JarvisIntent()
     data class Unknown(val rawText: String) : JarvisIntent()
 }

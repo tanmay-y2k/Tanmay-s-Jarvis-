@@ -7,21 +7,23 @@ import androidx.room.RoomDatabase
 
 /**
  * Local offline SQLite database backed by AndroidX Room.
- * Stores user playlists, liked songs, and recent voice command logs completely offline.
+ * Stores user playlists, liked songs, recent voice command logs, and custom voice routines.
  */
 @Database(
     entities = [
         LikedSongEntity::class,
         PlaylistEntity::class,
         PlaylistSongCrossRef::class,
-        CommandLogEntity::class
+        CommandLogEntity::class,
+        CustomCommandEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class JarvisDatabase : RoomDatabase() {
 
     abstract fun musicDao(): MusicDao
+    abstract fun customCommandDao(): CustomCommandDao
 
     companion object {
         @Volatile

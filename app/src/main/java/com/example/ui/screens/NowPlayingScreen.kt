@@ -54,7 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.music.PlaybackUiState
 import com.example.ui.theme.ArcCyan
@@ -87,7 +87,12 @@ fun NowPlayingScreen(
     modifier: Modifier = Modifier
 ) {
     val currentSong = playbackState.currentSong
-    var volumeSlider by remember(initialVolumeFraction) { mutableFloatStateOf(initialVolumeFraction) }
+    var volumeSlider by remember(initialVolumeFraction) {
+        mutableFloatStateOf(
+            if (initialVolumeFraction.isNaN() || initialVolumeFraction.isInfinite()) 0.5f
+            else initialVolumeFraction.coerceIn(0f, 1f)
+        )
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -152,25 +157,21 @@ fun NowPlayingScreen(
                 .fillMaxWidth()
                 .aspectRatio(1f)
         ) {
+            val placeholderArt = painterResource(id = R.drawable.img_album_placeholder_1796057490689)
             if (currentSong != null) {
-                SubcomposeAsyncImage(
+                AsyncImage(
                     model = currentSong.albumArtUri,
                     contentDescription = "Album art for ${currentSong.title}",
+                    placeholder = placeholderArt,
+                    error = placeholderArt,
+                    fallback = placeholderArt,
                     contentScale = ContentScale.Crop,
-                    error = {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_album_placeholder_1796057490689),
-                            contentDescription = "Jarvis audio visual disc",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
                 Image(
-                    painter = painterResource(id = R.drawable.img_album_placeholder_1796057490689),
-                    contentDescription = "Jarvis audio visual disc",
+                    painter = placeholderArt,
+                    contentDescription = "Thia audio visual disc",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -194,7 +195,7 @@ fun NowPlayingScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = currentSong?.artist ?: "Say \"Hey Jarvis, play my liked songs\" or pick a track in Music",
+                    text = currentSong?.artist ?: "Say \"Thia, play my liked songs\" or pick a track in Music",
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary,
                     maxLines = 2,
@@ -225,11 +226,15 @@ fun NowPlayingScreen(
         // Seek Progress Bar
         val duration = playbackState.durationMs.coerceAtLeast(1L)
         val position = playbackState.positionMs.coerceIn(0L, duration)
-        val progress = position.toFloat() / duration.toFloat()
+        val rawProgress = position.toFloat() / duration.toFloat()
+        val progress = if (rawProgress.isNaN() || rawProgress.isInfinite()) 0f else rawProgress.coerceIn(0f, 1f)
 
         Slider(
             value = progress,
-            onValueChange = { frac -> onSeekTo((frac * duration).toLong()) },
+            onValueChange = { frac ->
+                val safeFrac = if (frac.isNaN() || frac.isInfinite()) 0f else frac.coerceIn(0f, 1f)
+                onSeekTo((safeFrac * duration).toLong())
+            },
             enabled = currentSong != null,
             colors = SliderDefaults.colors(
                 thumbColor = ArcCyan,

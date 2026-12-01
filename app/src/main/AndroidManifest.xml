@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- ==================== PERMISSIONS ==================== -->
-    <!-- Core hands-free microphone listening -->
+    <!-- Core hands-free microphone listening (never hidden; always shows foreground notification) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Foreground Services: microphone listener + Media3 MP3 background playback -->
@@ -14,10 +14,10 @@
     <!-- Persistent foreground notification (runtime permission on Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Keep CPU awake while listening with screen off & wake screen on voice command -->
+    <!-- Keep CPU awake only when needed & wake screen on explicit voice command -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Auto-restart Jarvis foreground service after device reboot -->
+    <!-- Auto-restart Thia foreground service after device reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Request battery optimization exemption for reliable screen-off listening -->
@@ -33,6 +33,20 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- Official Alarm & Timer system intent permission -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
+    <!-- User-approved Do Not Disturb toggle (Custom Routines like "Study mode") -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+
+    <!-- User-approved Screen Brightness adjustment (Settings.System.canWrite) -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Local offline/online status badge check only (never uploads audio) -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- Optional hardware features (do not restrict installation on tablets/devices without them) -->
     <uses-feature
         android:name="android.hardware.telephony"
@@ -43,6 +57,22 @@
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="true" />
+
+    <!-- Compliant Android 11+ package visibility for Smart App Launcher & Speech Recognition -->
+    <queries>
+        <!-- Discover all installed launchable apps without restricted QUERY_ALL_PACKAGES -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Query on-device SpeechRecognizer & TTS engines -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:name=".JarvisApplication"
@@ -87,7 +117,7 @@
             </intent-filter>
         </service>
 
-        <!-- Optional Accessibility Service for opening the Android Power Menu by voice -->
+        <!-- Optional Accessibility Service for Power Menu, Recents & Home/Back navigation -->
         <service
             android:name=".system.JarvisAccessibilityService"
             android:exported="false"
@@ -116,7 +146,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Restarts Jarvis after phone reboot or app update -->
+        <!-- Restarts Thia after phone reboot or app update -->
         <receiver
             android:name=".service.BootCompletedReceiver"
             android:enabled="true"

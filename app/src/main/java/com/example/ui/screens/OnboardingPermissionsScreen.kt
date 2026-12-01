@@ -123,7 +123,7 @@ fun OnboardingPermissionsScreen(
                 PermissionStep(
                     id = "microphone",
                     title = "Microphone Access",
-                    description = "Required so Jarvis can listen offline for \"Hey Jarvis\" and transcribe your voice commands with Vosk.",
+                    description = "Required so Thia can listen offline for \"Thia\" and understand your English, Hindi, or Hinglish voice commands.",
                     icon = Icons.Filled.Mic,
                     isRequired = true,
                     isGranted = { ctx ->
@@ -137,7 +137,7 @@ fun OnboardingPermissionsScreen(
                     PermissionStep(
                         id = "notifications",
                         title = "Foreground Notifications",
-                        description = "Shows the persistent Jarvis status bar notification so Android keeps the offline voice listener alive when the screen is off.",
+                        description = "Shows the persistent Thia status bar notification so Android keeps the offline voice listener alive when the screen is off.",
                         icon = Icons.Filled.NotificationsActive,
                         isRequired = true,
                         isGranted = { ctx ->
@@ -151,7 +151,7 @@ fun OnboardingPermissionsScreen(
                 PermissionStep(
                     id = "contacts",
                     title = "Read Contacts",
-                    description = "Lets Jarvis match spoken contact names locally (e.g., \"Call Mom\") with fuzzy matching and zero internet.",
+                    description = "Lets Thia match spoken contact names locally (e.g., \"Call Mom\") with fuzzy matching and zero internet.",
                     icon = Icons.Filled.Contacts,
                     isRequired = false,
                     isGranted = { ctx ->
@@ -164,7 +164,7 @@ fun OnboardingPermissionsScreen(
                 PermissionStep(
                     id = "phone",
                     title = "Place Phone Calls",
-                    description = "Allows Jarvis to directly dial the matched contact hands-free without requiring you to tap the screen.",
+                    description = "Allows Thia to directly dial the matched contact hands-free without requiring you to tap the screen.",
                     icon = Icons.Filled.Call,
                     isRequired = false,
                     isGranted = { ctx ->
@@ -177,7 +177,7 @@ fun OnboardingPermissionsScreen(
                 PermissionStep(
                     id = "audio",
                     title = "Local Music & Audio",
-                    description = "Scans your device's MP3 and audio files via MediaStore so Jarvis can play songs, liked tracks, and playlists offline.",
+                    description = "Scans your device's MP3 and audio files via MediaStore so Thia can play songs, liked tracks, and playlists offline.",
                     icon = Icons.Filled.LibraryMusic,
                     isRequired = false,
                     isGranted = { ctx ->
@@ -216,8 +216,8 @@ fun OnboardingPermissionsScreen(
             add(
                 PermissionStep(
                     id = "accessibility",
-                    title = "Power Menu Helper (Optional)",
-                    description = "Optional Accessibility Service to open Android's system power dialog when you say \"open power menu\". Jarvis never reads your screen.",
+                    title = "Navigation & Power Helper (Optional)",
+                    description = "Optional Accessibility Service to open Android's power menu, recent apps, or home screen by voice. Thia never reads or uploads your screen.",
                     icon = Icons.Filled.AccessibilityNew,
                     isRequired = false,
                     isGranted = { JarvisAccessibilityService.isConnected() }
@@ -265,7 +265,7 @@ fun OnboardingPermissionsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "JARVIS INITIALIZATION",
+                    text = "THIA INITIALIZATION",
                     style = MaterialTheme.typography.labelLarge,
                     color = ArcCyan
                 )
@@ -487,7 +487,7 @@ fun OnboardingPermissionsScreen(
                     .testTag("onboarding_next_button")
             ) {
                 Text(
-                    text = if (safeIndex == steps.lastIndex) "Launch Jarvis" else if (isCurrentGranted) "Next Step" else "Skip for Now",
+                    text = if (safeIndex == steps.lastIndex) "Launch Thia" else if (isCurrentGranted) "Next Step" else "Skip for Now",
                     style = MaterialTheme.typography.titleMedium
                 )
             }

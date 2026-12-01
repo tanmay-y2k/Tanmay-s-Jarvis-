@@ -1,30 +1,41 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.JarvisApplication
 import com.example.data.db.CommandLogEntity
+import com.example.data.db.CustomCommandEntity
 import com.example.data.prefs.JarvisSettings
+import com.example.data.prefs.ResponseLanguage
+import com.example.data.prefs.SpeechEngineType
+import com.example.data.prefs.SpeechLanguage
 import com.example.data.prefs.WakeWordEngineType
 import com.example.music.PlaybackUiState
 import com.example.music.PlaylistModel
 import com.example.music.Song
 import com.example.service.JarvisForegroundService
+import com.example.system.InstalledApp
 import com.example.voice.AssistantMode
 import com.example.voice.AssistantRuntimeState
 import com.example.voice.JarvisStateHolder
+import com.example.voice.OfflineVoiceOption
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * Shared ViewModel bridging Compose UI screens with:
- * - [JarvisStateHolder] / [JarvisForegroundService] (offline voice assistant state)
- * - [com.example.music.MusicRepository] & [com.example.music.MusicController] (MP3 player & Room DB)
- * - [com.example.data.prefs.JarvisPreferences] & [com.example.voice.VoskModelManager]
+ * Shared ViewModel bridging Compose UI screens with Thia's offline voice pipeline,
+ * custom routines, smart app launcher, Room database, Media3 MP3 player, and hardware telemetry.
  */
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -66,24 +77,84 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = emptyList()
     )
 
-    init {
-        checkVoskModelStatus()
-        refreshMusicLibrary()
+    val customCommands: StateFlow<List<CustomCommandEntity>> = app.customCommandRepository.allCommands.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val installedApps: StateFlow<List<InstalledApp>> = app.appLauncherManager.installedApps
+
+    val availableVoices: StateFlow<List<OfflineVoiceOption>> = app.ttsEngine.availableOfflineVoices
+
+    // Event-driven battery receiver (zero polling loops to conserve battery on entry-level phones)
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            updateBatteryFromIntent(intent)
+        }
     }
 
-    // ==================== ASSISTANT CONTROLS ====================
+    init {
+        checkOfflineModelsStatus()
+        refreshMusicLibrary()
+        refreshConnectivityStatus()
+        registerBatteryObserver()
+    }
 
-    fun checkVoskModelStatus() {
+    private fun registerBatteryObserver() {
+        runCatching {
+            val sticky = app.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            updateBatteryFromIntent(sticky)
+        }
+    }
+
+    private fun updateBatteryFromIntent(intent: Intent?) {
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val pct = if (level >= 0) (level * 100) / scale.coerceAtLeast(1) else -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        JarvisStateHolder.update {
+            it.copy(batteryPercent = pct, isCharging = charging)
+        }
+    }
+
+    fun refreshConnectivityStatus() {
+        val online = runCatching {
+            val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork
+            val caps = cm.getNetworkCapabilities(network)
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }.getOrDefault(false)
+        JarvisStateHolder.update { it.copy(isDeviceOnline = online) }
+    }
+
+    override fun onCleared() {
+        runCatching { app.unregisterReceiver(batteryReceiver) }
+        super.onCleared()
+    }
+
+    // ==================== ASSISTANT & MODEL CONTROLS ====================
+
+    fun checkOfflineModelsStatus() {
         viewModelScope.launch {
-            val dir = app.voskModelManager.ensureModelReady()
-            val installed = dir != null
+            val currentSettings = app.preferences.getSettingsOnce()
+            val dir = app.voskModelManager.ensureModelReady(currentSettings.speechLanguage)
+            val ppn = app.wakeWordModelManager.ensureCustomPpnReady()
             JarvisStateHolder.update {
                 it.copy(
-                    isModelInstalled = installed,
+                    isModelInstalled = dir != null,
                     modelInfoLabel = if (dir != null) {
                         "Ready (${dir.name})"
                     } else {
-                        "Not installed — place in assets/model-en-us or import ZIP"
+                        "Optional: Import vosk-model-small-en-in-0.4.zip (or uses Android Offline STT)"
+                    },
+                    hasCustomPpnModel = ppn != null,
+                    ppnInfoLabel = if (ppn != null) {
+                        "Custom Thia model ready (${ppn.name})"
+                    } else {
+                        "Not imported — place in assets/wakeword/thia_en_android.ppn or import below"
                     }
                 )
             }
@@ -99,10 +170,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleAssistant() {
-        if (assistantState.value.isServiceRunning) {
-            stopAssistant()
+        if (assistantState.value.isServiceRunning) stopAssistant() else startAssistant()
+    }
+
+    fun toggleMicPrivacyPause() {
+        if (!assistantState.value.isServiceRunning) return
+        if (assistantState.value.mode == AssistantMode.PAUSED) {
+            JarvisForegroundService.resumeMic(app)
         } else {
-            startAssistant()
+            JarvisForegroundService.pauseMic(app)
         }
     }
 
@@ -110,11 +186,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         JarvisForegroundService.triggerManualListen(app)
     }
 
-    /**
-     * Executes a text command directly through the same offline rule-based IntentParser,
-     * DeviceCommandExecutor, and offline TextToSpeech engine — ideal for testing commands
-     * immediately even before placing the Vosk model.
-     */
     fun executeManualCommand(commandText: String) {
         val trimmed = commandText.trim()
         if (trimmed.isEmpty()) return
@@ -124,10 +195,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     lastFinalTranscript = trimmed,
                     partialTranscript = "",
                     mode = if (it.isServiceRunning) AssistantMode.PROCESSING else it.mode,
-                    statusDetail = "Executing: \"$trimmed\""
+                    statusDetail = "Processing: \"$trimmed\""
                 )
             }
             val result = app.commandExecutor.handleSpokenText(trimmed)
+            if (result.silentDismiss) {
+                JarvisStateHolder.update {
+                    it.copy(
+                        lastAssistantReply = result.spokenResponse,
+                        statusDetail = "Dismissed (\"$trimmed\") • Standing by.",
+                        mode = if (it.isServiceRunning) AssistantMode.STANDBY_WAKE_WORD else AssistantMode.OFFLINE
+                    )
+                }
+                return@launch
+            }
+
             JarvisStateHolder.update {
                 it.copy(
                     lastAssistantReply = result.spokenResponse,
@@ -136,9 +218,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             app.ttsEngine.speakAndAwait(result.spokenResponse)
             if (assistantState.value.isServiceRunning) {
-                JarvisStateHolder.update {
-                    it.copy(mode = AssistantMode.STANDBY_WAKE_WORD)
-                }
+                JarvisStateHolder.update { it.copy(mode = AssistantMode.STANDBY_WAKE_WORD) }
             }
         }
     }
@@ -146,10 +226,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun importVoskModelZip(uri: Uri) {
         viewModelScope.launch {
             JarvisStateHolder.update {
-                it.copy(
-                    isImportingModel = true,
-                    modelInfoLabel = "Extracting offline Vosk model..."
-                )
+                it.copy(isImportingModel = true, modelInfoLabel = "Extracting offline Vosk model...")
             }
             val result = app.voskModelManager.importModelFromZip(uri)
             result.onSuccess { dir ->
@@ -158,11 +235,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         isImportingModel = false,
                         isModelInstalled = true,
                         modelInfoLabel = "Imported (${dir.name})",
-                        statusDetail = "Offline Vosk model installed! Ready to listen."
+                        statusDetail = "Offline Vosk speech model ready!"
                     )
                 }
                 if (assistantState.value.isServiceRunning) {
-                    JarvisForegroundService.startService(app)
+                    JarvisForegroundService.reloadSettings(app)
                 }
             }.onFailure { err ->
                 JarvisStateHolder.update {
@@ -176,34 +253,76 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ==================== MP3 PLAYER & ROOM ACTIONS ====================
-
-    fun refreshMusicLibrary() {
+    fun importCustomThiaPpn(uri: Uri) {
         viewModelScope.launch {
-            app.musicRepository.refreshSongs()
+            JarvisStateHolder.update {
+                it.copy(isImportingModel = true, ppnInfoLabel = "Importing custom Thia .ppn model...")
+            }
+            val result = app.wakeWordModelManager.importPpnFile(uri)
+            result.onSuccess { file ->
+                JarvisStateHolder.update {
+                    it.copy(
+                        isImportingModel = false,
+                        hasCustomPpnModel = true,
+                        ppnInfoLabel = "Custom Thia model ready (${file.name})",
+                        statusDetail = "Custom Thia wake-word model installed!"
+                    )
+                }
+                app.preferences.setWakeWordEngine(WakeWordEngineType.PORCUPINE_CUSTOM_THIA)
+                if (assistantState.value.isServiceRunning) {
+                    JarvisForegroundService.reloadSettings(app)
+                }
+            }.onFailure { err ->
+                JarvisStateHolder.update {
+                    it.copy(
+                        isImportingModel = false,
+                        ppnInfoLabel = "Import failed: ${err.message ?: "Invalid .ppn file"}"
+                    )
+                }
+            }
         }
     }
 
-    fun playSongFromList(songs: List<Song>, index: Int) {
+    // ==================== CUSTOM COMMANDS / ROUTINES ====================
+
+    fun saveCustomCommand(command: CustomCommandEntity) {
         viewModelScope.launch {
-            app.musicController.playQueue(songs, index)
+            app.customCommandRepository.save(command)
         }
+    }
+
+    fun deleteCustomCommand(id: Long) {
+        viewModelScope.launch {
+            app.customCommandRepository.delete(id)
+        }
+    }
+
+    fun refreshInstalledApps() {
+        viewModelScope.launch {
+            app.appLauncherManager.refreshInstalledApps()
+        }
+    }
+
+    // ==================== MP3 PLAYER & ROOM ACTIONS ====================
+
+    fun refreshMusicLibrary() {
+        viewModelScope.launch { app.musicRepository.refreshSongs() }
+    }
+
+    fun playSongFromList(songs: List<Song>, index: Int) {
+        viewModelScope.launch { app.musicController.playQueue(songs, index) }
     }
 
     fun playLikedSongs() {
         viewModelScope.launch {
             val liked = likedSongs.value.ifEmpty { app.musicRepository.getLikedSongsOnce() }
-            if (liked.isNotEmpty()) {
-                app.musicController.playQueue(liked, 0)
-            }
+            if (liked.isNotEmpty()) app.musicController.playQueue(liked, 0)
         }
     }
 
     fun playPlaylist(playlist: PlaylistModel) {
         viewModelScope.launch {
-            if (playlist.songs.isNotEmpty()) {
-                app.musicController.playQueue(playlist.songs, 0)
-            }
+            if (playlist.songs.isNotEmpty()) app.musicController.playQueue(playlist.songs, 0)
         }
     }
 
@@ -227,9 +346,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         app.musicController.setVolumePercent(fraction)
     }
 
-    fun getMediaVolumePercent(): Float {
-        return app.musicController.getVolumePercent() / 100f
-    }
+    fun getMediaVolumePercent(): Float = app.musicController.getVolumePercent() / 100f
 
     fun toggleLikeSong(songId: Long) {
         viewModelScope.launch { app.musicRepository.toggleLike(songId) }
@@ -266,15 +383,77 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { app.preferences.setAutoStartOnBoot(enabled) }
     }
 
+    fun setWakeWordEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setWakeWordEnabled(enabled)
+            JarvisForegroundService.reloadSettings(app)
+        }
+    }
+
     fun setWakeWordEngine(engine: WakeWordEngineType) {
-        viewModelScope.launch { app.preferences.setWakeWordEngine(engine) }
+        viewModelScope.launch {
+            app.preferences.setWakeWordEngine(engine)
+            JarvisForegroundService.reloadSettings(app)
+        }
+    }
+
+    fun setSpeechEngine(engine: SpeechEngineType) {
+        viewModelScope.launch {
+            app.preferences.setSpeechEngine(engine)
+            JarvisForegroundService.reloadSettings(app)
+        }
+    }
+
+    fun setSpeechLanguage(language: SpeechLanguage) {
+        viewModelScope.launch {
+            app.preferences.setSpeechLanguage(language)
+            JarvisForegroundService.reloadSettings(app)
+        }
+    }
+
+    fun setResponseLanguage(language: ResponseLanguage) {
+        viewModelScope.launch { app.preferences.setResponseLanguage(language) }
     }
 
     fun setPorcupineAccessKey(key: String) {
-        viewModelScope.launch { app.preferences.setPorcupineAccessKey(key) }
+        viewModelScope.launch {
+            app.preferences.setPorcupineAccessKey(key)
+            JarvisForegroundService.reloadSettings(app)
+        }
     }
 
     fun setWakeSensitivity(value: Float) {
         viewModelScope.launch { app.preferences.setWakeSensitivity(value) }
+    }
+
+    fun setTtsVoice(voiceName: String) {
+        viewModelScope.launch {
+            app.preferences.setSelectedTtsVoiceName(voiceName)
+            val s = settings.value
+            app.ttsEngine.updateVoiceParams(s.speechRate, s.ttsPitch, voiceName)
+        }
+    }
+
+    fun setSpeechRate(rate: Float) {
+        viewModelScope.launch {
+            app.preferences.setSpeechRate(rate)
+            val s = settings.value
+            app.ttsEngine.updateVoiceParams(rate, s.ttsPitch, s.selectedTtsVoiceName)
+        }
+    }
+
+    fun setTtsPitch(pitch: Float) {
+        viewModelScope.launch {
+            app.preferences.setTtsPitch(pitch)
+            val s = settings.value
+            app.ttsEngine.updateVoiceParams(s.speechRate, pitch, s.selectedTtsVoiceName)
+        }
+    }
+
+    fun setBatterySaverMode(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setBatterySaverMode(enabled)
+            JarvisForegroundService.reloadSettings(app)
+        }
     }
 }

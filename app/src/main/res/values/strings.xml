@@ -1,24 +1,25 @@
 <resources>
-    <string name="app_name">Jarvis</string>
+    <string name="app_name">Thia</string>
 
     <!-- System Integration Descriptions -->
-    <string name="device_admin_label">Jarvis Screen Lock</string>
-    <string name="device_admin_description">Allows Jarvis to lock and turn off your screen when you say \"lock screen\".</string>
-    <string name="accessibility_service_label">Jarvis Power Menu Helper</string>
-    <string name="accessibility_service_description">Optional: Allows Jarvis to open the Android power menu when you say \"open power menu\". Jarvis never reads your screen content.</string>
+    <string name="device_admin_label">Thia Screen Lock</string>
+    <string name="device_admin_description">Allows Thia to lock and turn off your screen when you say \"lock screen\".</string>
+    <string name="accessibility_service_label">Thia Navigation &amp; Power Helper</string>
+    <string name="accessibility_service_description">Optional: Allows Thia to open the Power Menu, Recent Apps, or navigate back/home by voice. Thia never reads or uploads your screen content.</string>
 
     <!-- Foreground Notification -->
-    <string name="notification_channel_assistant_name">Jarvis Voice Assistant</string>
-    <string name="notification_channel_assistant_desc">Keeps Jarvis listening offline for \"Hey Jarvis\" even when the screen is off.</string>
-    <string name="notification_channel_alerts_name">Jarvis Service Alerts</string>
-    <string name="notification_channel_alerts_desc">Alerts when Jarvis needs a tap to resume after reboot on Android 14+.</string>
+    <string name="notification_channel_assistant_name">Thia Voice Assistant</string>
+    <string name="notification_channel_assistant_desc">Persistent microphone indicator keeping Thia listening offline for \"Thia\" even when the screen is locked.</string>
+    <string name="notification_channel_alerts_name">Thia Service Alerts</string>
+    <string name="notification_channel_alerts_desc">Alerts when Thia needs a tap to resume after reboot on Android 14+.</string>
     <string name="notification_action_listen">Listen Now</string>
-    <string name="notification_action_pause">Pause</string>
-    <string name="notification_action_resume">Resume</string>
+    <string name="notification_action_pause">Pause Mic</string>
+    <string name="notification_action_resume">Resume Mic</string>
     <string name="notification_action_stop">Stop</string>
 
     <!-- Navigation -->
-    <string name="nav_core">Jarvis</string>
+    <string name="nav_core">Thia</string>
+    <string name="nav_routines">Routines</string>
     <string name="nav_music">Music</string>
     <string name="nav_now_playing">Player</string>
     <string name="nav_settings">Settings</string>

@@ -26,13 +26,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatteryStd
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -56,12 +61,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.db.CommandLogEntity
 import com.example.music.PlaybackUiState
+import com.example.ui.components.AudioWaveformBar
 import com.example.ui.components.JarvisOrbCanvas
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.ArcCyan
@@ -69,6 +77,7 @@ import com.example.ui.theme.DeepSpace
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.PanelElevated
 import com.example.ui.theme.PanelSurface
+import com.example.ui.theme.PlasmaIndigo
 import com.example.ui.theme.PulseEmerald
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.TextMuted
@@ -79,19 +88,22 @@ import com.example.voice.AssistantMode
 import com.example.voice.AssistantRuntimeState
 
 /**
- * Primary Jarvis HUD screen featuring:
- * - Animated glowing voice-reactive orb
- * - Live partial/final transcript & spoken response display
- * - Prominent Start / Stop hands-free assistant toggle
- * - Quick offline command console & sample chips
- * - Mini Now Playing strip when local music is active
+ * Upgraded Iron Man-inspired THIA futuristic HUD screen featuring:
+ * - Explicit 3-State Assistant Indicator (STANDBY | LISTENING | PROCESSING)
+ * - Hardware Telemetry Strip (Wake Word status, Mic Privacy status, Battery %, Offline/Online badge)
+ * - Circular listening orb + live audio waveform
+ * - Transcript + Natural bilingual response HUD card + "nothing" cancel tip
+ * - Quick Indian English & Hinglish voice command tester & Command History
  */
 @Composable
 fun JarvisCoreScreen(
     assistantState: AssistantRuntimeState,
+    batterySaverMode: Boolean,
+    wakeWordEnabled: Boolean,
     playbackState: PlaybackUiState,
     recentLogs: List<CommandLogEntity>,
     onToggleAssistant: () -> Unit,
+    onToggleMicPause: () -> Unit,
     onTapOrb: () -> Unit,
     onExecuteTextCommand: (String) -> Unit,
     onOpenNowPlaying: () -> Unit,
@@ -104,12 +116,14 @@ fun JarvisCoreScreen(
 
     val quickCommands = remember {
         listOf(
-            "What time is it",
-            "Battery level",
-            "Turn on flashlight",
-            "Turn off flashlight",
-            "Play my liked songs",
-            "Next song"
+            "YouTube kholo",
+            "Torch on karo",
+            "Aaj ka time kya hai",
+            "Battery percentage",
+            "Bluetooth on karo",
+            "Study mode",
+            "Volume thoda kam karo",
+            "Nothing"
         )
     }
 
@@ -118,139 +132,199 @@ fun JarvisCoreScreen(
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(VoidObsidian, DeepSpace, VoidObsidian)))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // ==================== TOP HUD TELEMETRY BAR ====================
+        // ==================== 1. HEADER & OFFLINE/ONLINE BADGE ====================
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "J.A.R.V.I.S",
+                    text = "T.H.I.A",
                     style = MaterialTheme.typography.headlineMedium,
                     color = TextPrimary
                 )
                 Text(
-                    text = "100% OFFLINE • ${assistantState.activeWakeEngineLabel.uppercase()}",
+                    text = assistantState.activeWakeEngineLabel.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
-                    color = ArcCyan
+                    color = ArcCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Live Status Pill
-            val statusColor = when (assistantState.mode) {
-                AssistantMode.STANDBY_WAKE_WORD, AssistantMode.LISTENING_COMMAND -> ArcCyan
-                AssistantMode.SPEAKING -> PulseEmerald
-                AssistantMode.MODEL_MISSING, AssistantMode.PAUSED -> AlertAmber
-                AssistantMode.ERROR -> SignalCoral
-                else -> TextMuted
-            }
+            // Offline / Online Connectivity Badge (processing always stays local-first)
             Surface(
-                color = statusColor.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f)),
+                color = PulseEmerald.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, PulseEmerald.copy(alpha = 0.45f)),
                 shape = RoundedCornerShape(999.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(statusColor)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (assistantState.isServiceRunning) "ONLINE" else "OFFLINE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor
-                    )
-                }
-            }
-        }
-
-        // Alert Banner if Vosk Offline Speech Model isn't installed yet
-        AnimatedVisibility(visible = !assistantState.isModelInstalled) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = AlertAmber.copy(alpha = 0.12f)),
-                border = BorderStroke(1.dp, AlertAmber.copy(alpha = 0.45f)),
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp)
-                    .clickable(onClick = onOpenSettings)
-                    .testTag("missing_model_banner")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(14.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.WarningAmber,
-                        contentDescription = "Offline model needed",
-                        tint = AlertAmber,
-                        modifier = Modifier.size(22.dp)
+                        imageVector = if (assistantState.isDeviceOnline) Icons.Filled.Wifi else Icons.Filled.CloudOff,
+                        contentDescription = null,
+                        tint = PulseEmerald,
+                        modifier = Modifier.size(13.dp)
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Offline Vosk Model Not Installed",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AlertAmber
-                        )
-                        Text(
-                            text = "Tap to import vosk-model-small-en-us-0.15.zip in Settings, or test commands below.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary
-                        )
-                    }
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (assistantState.isDeviceOnline) "LOCAL • NET OK" else "100% OFFLINE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PulseEmerald
+                    )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // ==================== FUTURISTIC GLOWING VOICE ORB ====================
-        JarvisOrbCanvas(
-            mode = assistantState.mode,
-            amplitude = assistantState.audioAmplitude,
-            onClick = onTapOrb,
-            size = 244.dp
-        )
+        // ==================== 2. HARDWARE TELEMETRY STRIP ====================
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TelemetryBadge(
+                icon = Icons.Filled.GraphicEq,
+                label = when {
+                    !assistantState.isServiceRunning -> "WAKE OFF"
+                    !wakeWordEnabled -> "MANUAL ONLY"
+                    assistantState.isWakeWordArmed -> "\"THIA\" ARMED"
+                    else -> "WAKE IDLE"
+                },
+                tint = if (assistantState.isServiceRunning && wakeWordEnabled) ArcCyan else TextMuted,
+                modifier = Modifier.weight(1f)
+            )
 
-        Spacer(modifier = Modifier.height(6.dp))
+            TelemetryBadge(
+                icon = if (assistantState.isMicActive) Icons.Filled.Mic else Icons.Filled.MicOff,
+                label = if (assistantState.isMicActive) "MIC LIVE" else "MIC IDLE",
+                tint = if (assistantState.isMicActive) PulseEmerald else TextMuted,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(enabled = assistantState.isServiceRunning, onClick = onToggleMicPause)
+            )
 
-        Text(
-            text = assistantState.mode.hudLabel,
-            style = MaterialTheme.typography.labelLarge,
-            color = ArcCyan
-        )
+            val batteryText = if (assistantState.batteryPercent >= 0) {
+                "${assistantState.batteryPercent}%${if (assistantState.isCharging) "+" else ""}"
+            } else {
+                "BAT --"
+            }
+            TelemetryBadge(
+                icon = if (assistantState.isCharging) Icons.Filled.BatteryChargingFull else Icons.Filled.BatteryStd,
+                label = batteryText,
+                tint = when {
+                    assistantState.batteryPercent in 0..20 -> SignalCoral
+                    assistantState.isCharging -> PulseEmerald
+                    else -> ArcCyan
+                },
+                modifier = Modifier.weight(0.85f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // ==================== 3. 3-PHASE ASSISTANT STATE PILL BAR ====================
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(PanelSurface)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val phase = assistantState.mode.corePhase
+            PhaseSegment(
+                label = "STANDBY",
+                active = phase == "STANDBY",
+                activeColor = if (assistantState.isServiceRunning) ArcCyan else TextMuted,
+                modifier = Modifier.weight(1f)
+            )
+            PhaseSegment(
+                label = "LISTENING",
+                active = phase == "LISTENING",
+                activeColor = Color(0xFF3DF5FF),
+                modifier = Modifier.weight(1f)
+            )
+            PhaseSegment(
+                label = "PROCESSING",
+                active = phase == "PROCESSING",
+                activeColor = PlasmaIndigo,
+                modifier = Modifier.weight(1f)
+            )
+        }
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // ==================== LIVE TRANSCRIPT & RESPONSE HUD CARD ====================
+        // ==================== 4. CIRCULAR LISTENING ORB + AUDIO WAVEFORM ====================
+        JarvisOrbCanvas(
+            mode = assistantState.mode,
+            amplitude = assistantState.audioAmplitude,
+            batterySaverMode = batterySaverMode,
+            onClick = onTapOrb,
+            size = 224.dp
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        AudioWaveformBar(
+            mode = assistantState.mode,
+            amplitude = assistantState.audioAmplitude,
+            batterySaverMode = batterySaverMode,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+
+        Text(
+            text = assistantState.statusDetail,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (assistantState.mode == AssistantMode.ERROR || assistantState.mode == AssistantMode.MODEL_MISSING) {
+                AlertAmber
+            } else {
+                ArcCyan
+            },
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .clickable(onClick = onOpenSettings)
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // ==================== 5. TRANSCRIPT & CONVERSATIONAL RESPONSE CARD ====================
         Card(
             colors = CardDefaults.cardColors(containerColor = PanelSurface),
             border = BorderStroke(1.dp, HairlineBorder),
             shape = MaterialTheme.shapes.large,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 val transcriptLine = when {
                     assistantState.partialTranscript.isNotBlank() -> "\"${assistantState.partialTranscript}...\""
                     assistantState.lastFinalTranscript.isNotBlank() -> "\"${assistantState.lastFinalTranscript}\""
-                    else -> "Say \"Hey Jarvis\" followed by a command"
+                    else -> "Say \"Thia\" • Say \"nothing\" to stop accidental wake-ups"
                 }
 
-                Text(
-                    text = "TRANSCRIPT",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "VOICE TRANSCRIPT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                    Text(
+                        text = assistantState.activeSpeechEngineLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ArcCyan.copy(alpha = 0.8f)
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = transcriptLine,
@@ -262,7 +336,7 @@ fun JarvisCoreScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = "JARVIS RESPONSE",
+                    text = "THIA RESPONSE",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted
                 )
@@ -276,12 +350,12 @@ fun JarvisCoreScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // ==================== START / STOP ASSISTANT TOGGLE ====================
+        // ==================== 6. PRIMARY CONTROLS (START/STOP + LISTEN + PRIVACY MUTE) ====================
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Button(
                 onClick = onToggleAssistant,
@@ -292,17 +366,17 @@ fun JarvisCoreScreen(
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .weight(1.3f)
-                    .height(54.dp)
+                    .height(52.dp)
                     .testTag("toggle_assistant_button")
             ) {
                 Icon(
                     imageVector = Icons.Filled.PowerSettingsNew,
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (assistantState.isServiceRunning) "Stop Assistant" else "Start Assistant",
+                    text = if (assistantState.isServiceRunning) "Stop Thia" else "Start Thia",
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -314,24 +388,43 @@ fun JarvisCoreScreen(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
                         .weight(1f)
-                        .height(54.dp)
+                        .height(52.dp)
                         .testTag("listen_now_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.GraphicEq,
+                        imageVector = Icons.Filled.Mic,
                         contentDescription = null,
                         tint = ArcCyan,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Listen Now", color = ArcCyan)
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Speak", color = ArcCyan)
+                }
+
+                OutlinedButton(
+                    onClick = onToggleMicPause,
+                    border = BorderStroke(
+                        1.dp,
+                        if (assistantState.mode == AssistantMode.PAUSED) PulseEmerald else AlertAmber.copy(alpha = 0.6f)
+                    ),
+                    shape = MaterialTheme.shapes.medium,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("mic_privacy_pause_button")
+                ) {
+                    Icon(
+                        imageVector = if (assistantState.mode == AssistantMode.PAUSED) Icons.Filled.Mic else Icons.Filled.MicOff,
+                        contentDescription = if (assistantState.mode == AssistantMode.PAUSED) "Resume microphone" else "Pause microphone for privacy",
+                        tint = if (assistantState.mode == AssistantMode.PAUSED) PulseEmerald else AlertAmber
+                    )
                 }
             }
         }
 
-        // ==================== MINI NOW PLAYING BAR ====================
+        // ==================== 7. MINI NOW PLAYING BAR ====================
         playbackState.currentSong?.let { song ->
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Card(
                 colors = CardDefaults.cardColors(containerColor = PanelElevated),
                 border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.35f)),
@@ -349,9 +442,9 @@ fun JarvisCoreScreen(
                         imageVector = Icons.Filled.MusicNote,
                         contentDescription = "Now playing",
                         tint = ArcCyan,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = song.title,
@@ -382,16 +475,16 @@ fun JarvisCoreScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // ==================== QUICK OFFLINE COMMAND TESTER ====================
+        // ==================== 8. QUICK INDIAN ENGLISH / HINGLISH TESTER & HISTORY ====================
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "QUICK COMMANDS",
+                text = "TRY ENGLISH / HINGLISH COMMANDS",
                 style = MaterialTheme.typography.labelMedium,
                 color = TextSecondary
             )
@@ -405,7 +498,7 @@ fun JarvisCoreScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -425,13 +518,13 @@ fun JarvisCoreScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         OutlinedTextField(
             value = typedCommand,
             onValueChange = { typedCommand = it },
             placeholder = {
-                Text("Type an offline command (e.g. \"call Mom\")", color = TextMuted)
+                Text("Type English or Hinglish (e.g. \"YouTube kholo\")", color = TextMuted)
             },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
@@ -474,15 +567,14 @@ fun JarvisCoreScreen(
                 .testTag("command_text_input")
         )
 
-        // Collapsible Offline Voice Command History
         AnimatedVisibility(visible = showHistory && recentLogs.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp),
+                    .padding(top = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                recentLogs.take(8).forEach { log ->
+                recentLogs.take(10).forEach { log ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = PanelSurface),
                         border = BorderStroke(1.dp, HairlineBorder),
@@ -517,6 +609,75 @@ fun JarvisCoreScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun TelemetryBadge(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = PanelSurface,
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhaseSegment(
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) activeColor.copy(alpha = 0.18f) else Color.Transparent)
+            .padding(vertical = 7.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (active) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(activeColor)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) activeColor else TextMuted
+            )
+        }
     }
 }

@@ -9,22 +9,33 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 
+data class OfflineVoiceOption(
+    val name: String,
+    val displayLabel: String,
+    val localeTag: String
+)
+
 /**
- * Offline Android Text-to-Speech engine configured strictly for on-device synthesis
- * (no network TTS voices). Automatically requests transient ducking audio focus so music
- * dips smoothly while Jarvis replies, then resumes full volume.
+ * Offline Android Text-to-Speech engine supporting Indian English (`en-IN`), Hindi (`hi-IN`),
+ * and configurable local voices. Never uses cloud TTS synthesis.
  */
 class JarvisTtsEngine(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private val readyDeferred = CompletableDeferred<Boolean>()
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    private val _availableOfflineVoices = MutableStateFlow<List<OfflineVoiceOption>>(emptyList())
+    val availableOfflineVoices: StateFlow<List<OfflineVoiceOption>> = _availableOfflineVoices.asStateFlow()
 
     private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(
         AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
@@ -41,27 +52,23 @@ class JarvisTtsEngine(private val context: Context) {
     private var speechRate: Float = 1.0f
 
     @Volatile
-    private var pitch: Float = 0.92f
+    private var pitch: Float = 0.96f
+
+    @Volatile
+    private var preferredVoiceName: String = ""
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts
                 if (engine != null) {
-                    val result = engine.setLanguage(Locale.US)
-                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        engine.setLanguage(Locale.getDefault())
+                    val indianEnglish = Locale("en", "IN")
+                    val res = engine.setLanguage(indianEnglish)
+                    if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.setLanguage(Locale.US)
                     }
-                    // Prefer an offline voice if the device exposes multiple voices
-                    runCatching {
-                        val offlineVoice = engine.voices?.firstOrNull { voice ->
-                            !voice.isNetworkConnectionRequired &&
-                                voice.locale.language == Locale.ENGLISH.language
-                        }
-                        if (offlineVoice != null) {
-                            engine.voice = offlineVoice
-                        }
-                    }
+                    loadOfflineVoiceList(engine)
+                    applyPreferredVoice(engine)
                     engine.setSpeechRate(speechRate)
                     engine.setPitch(pitch)
                 }
@@ -73,15 +80,59 @@ class JarvisTtsEngine(private val context: Context) {
         }
     }
 
-    fun updateVoiceParams(rate: Float, pitchValue: Float) {
+    private fun loadOfflineVoiceList(engine: TextToSpeech) {
+        runCatching {
+            val offline = engine.voices
+                ?.filter { !it.isNetworkConnectionRequired }
+                ?.filter { it.locale.language == "en" || it.locale.language == "hi" }
+                ?.sortedWith(
+                    compareByDescending<android.speech.tts.Voice> { it.locale.country == "IN" }
+                        .thenBy { it.locale.language }
+                        .thenBy { it.name }
+                )
+                ?.take(16)
+                ?.mapIndexed { idx, voice ->
+                    val tag = voice.locale.toLanguageTag()
+                    val friendly = "${voice.locale.displayLanguage} (${voice.locale.country.ifBlank { "Global" }}) • Voice ${idx + 1}"
+                    OfflineVoiceOption(
+                        name = voice.name,
+                        displayLabel = friendly,
+                        localeTag = tag
+                    )
+                }
+                .orEmpty()
+            _availableOfflineVoices.value = offline
+        }
+    }
+
+    private fun applyPreferredVoice(engine: TextToSpeech) {
+        runCatching {
+            val voices = engine.voices?.filter { !it.isNetworkConnectionRequired }.orEmpty()
+            val chosen = if (preferredVoiceName.isNotBlank()) {
+                voices.firstOrNull { it.name == preferredVoiceName }
+            } else {
+                voices.firstOrNull { it.locale.language == "en" && it.locale.country == "IN" }
+                    ?: voices.firstOrNull { it.locale.language == "en" }
+            }
+            if (chosen != null) {
+                engine.voice = chosen
+            }
+        }
+    }
+
+    fun updateVoiceParams(rate: Float, pitchValue: Float, voiceName: String = preferredVoiceName) {
         speechRate = rate.coerceIn(0.6f, 1.6f)
-        pitch = pitchValue.coerceIn(0.6f, 1.4f)
-        tts?.setSpeechRate(speechRate)
-        tts?.setPitch(pitch)
+        pitch = pitchValue.coerceIn(0.65f, 1.35f)
+        preferredVoiceName = voiceName
+        tts?.let { engine ->
+            engine.setSpeechRate(speechRate)
+            engine.setPitch(pitch)
+            applyPreferredVoice(engine)
+        }
     }
 
     /**
-     * Speaks [text] completely offline and suspends until speech finishes (or times out safely).
+     * Speaks [text] completely offline and suspends until speech completes.
      */
     suspend fun speakAndAwait(text: String) {
         if (text.isBlank()) return
@@ -91,7 +142,8 @@ class JarvisTtsEngine(private val context: Context) {
 
         audioManager.requestAudioFocus(focusRequest)
         try {
-            val utteranceId = "jarvis-${UUID.randomUUID()}"
+            val utteranceId = "thia-${UUID.randomUUID()}"
+            @Suppress("DEPRECATION")
             val params = Bundle().apply {
                 putString(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS, "false")
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
@@ -103,33 +155,23 @@ class JarvisTtsEngine(private val context: Context) {
                         override fun onStart(id: String?) = Unit
 
                         override fun onDone(id: String?) {
-                            if (id == utteranceId && cont.isActive) {
-                                cont.resume(Unit)
-                            }
+                            if (id == utteranceId && cont.isActive) cont.resume(Unit)
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(id: String?) {
-                            if (id == utteranceId && cont.isActive) {
-                                cont.resume(Unit)
-                            }
+                            if (id == utteranceId && cont.isActive) cont.resume(Unit)
                         }
 
                         override fun onError(id: String?, errorCode: Int) {
-                            if (id == utteranceId && cont.isActive) {
-                                cont.resume(Unit)
-                            }
+                            if (id == utteranceId && cont.isActive) cont.resume(Unit)
                         }
                     })
 
                     val queued = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-                    if (queued != TextToSpeech.SUCCESS && cont.isActive) {
-                        cont.resume(Unit)
-                    }
+                    if (queued != TextToSpeech.SUCCESS && cont.isActive) cont.resume(Unit)
 
-                    cont.invokeOnCancellation {
-                        engine.stop()
-                    }
+                    cont.invokeOnCancellation { engine.stop() }
                 }
             }
         } finally {

@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -63,7 +62,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.music.PlaybackUiState
 import com.example.music.PlaylistModel
@@ -247,7 +246,7 @@ fun MusicLibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        itemsIndexed(filteredSongs, key = { _, song -> song.id }) { index, song ->
+                        itemsIndexed(filteredSongs, key = { index, song -> "${song.id}_$index" }) { index, song ->
                             SongRowCard(
                                 song = song,
                                 isPlaying = playbackState.currentSong?.id == song.id && playbackState.isPlaying,
@@ -269,7 +268,7 @@ fun MusicLibraryScreen(
                 if (likedSongs.isEmpty()) {
                     EmptyMusicState(
                         title = "No Liked Songs Yet",
-                        subtitle = "Tap the heart on any track or say \"Hey Jarvis, like this song\" while listening."
+                        subtitle = "Tap the heart on any track or say \"Thia, like this song\" while listening."
                     )
                 } else {
                     Column(modifier = Modifier.weight(1f)) {
@@ -295,7 +294,7 @@ fun MusicLibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            itemsIndexed(likedSongs, key = { _, song -> song.id }) { index, song ->
+                            itemsIndexed(likedSongs, key = { index, song -> "${song.id}_$index" }) { index, song ->
                                 SongRowCard(
                                     song = song,
                                     isPlaying = playbackState.currentSong?.id == song.id && playbackState.isPlaying,
@@ -366,7 +365,7 @@ fun MusicLibraryScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                itemsIndexed(openedPlaylist.songs, key = { _, song -> song.id }) { idx, song ->
+                                itemsIndexed(openedPlaylist.songs, key = { idx, song -> "${song.id}_$idx" }) { idx, song ->
                                     SongRowCard(
                                         song = song,
                                         isPlaying = playbackState.currentSong?.id == song.id && playbackState.isPlaying,
@@ -610,17 +609,14 @@ private fun SongRowCard(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            SubcomposeAsyncImage(
+            val fallbackArt = painterResource(id = R.drawable.img_album_placeholder_1796057490689)
+            AsyncImage(
                 model = song.albumArtUri,
                 contentDescription = "Album art for ${song.title}",
+                placeholder = fallbackArt,
+                error = fallbackArt,
+                fallback = fallbackArt,
                 contentScale = ContentScale.Crop,
-                error = {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_album_placeholder_1796057490689),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop
-                    )
-                },
                 modifier = Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(10.dp))
