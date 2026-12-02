@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -61,6 +62,8 @@ import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.PanelElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidObsidian
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private object Routes {
     const val ONBOARDING = "onboarding"
@@ -81,7 +84,8 @@ private data class TopNavItem(
 
 /**
  * Main entry point for THIA Offline Voice Assistant.
- * Uses edge-to-edge rendering, adaptive NavigationBar / NavigationRail, and Navigation Compose.
+ * Uses edge-to-edge rendering, adaptive NavigationBar / NavigationRail, and scoped per-route state
+ * collection so high-frequency audio or playback updates never recompose unrelated screens.
  */
 class MainActivity : ComponentActivity() {
 
@@ -114,51 +118,53 @@ private fun ThiaRootApp(
     viewModel: JarvisViewModel = viewModel()
 ) {
     val navController = rememberNavController()
-    val assistantState by viewModel.assistantState.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val allSongs by viewModel.allSongs.collectAsStateWithLifecycle()
-    val likedSongs by viewModel.likedSongs.collectAsStateWithLifecycle()
-    val likedSongIds by viewModel.likedSongIds.collectAsStateWithLifecycle()
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
-    val commandLogs by viewModel.commandLogs.collectAsStateWithLifecycle()
-    val customCommands by viewModel.customCommands.collectAsStateWithLifecycle()
-    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
-    val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+
+    // Collect ONLY onboardingCompleted at root so the Scaffold & NavHost never recompose on audio/playback updates
+    val onboardingCompletedFlow = remember(viewModel) {
+        viewModel.settings.map { it.onboardingCompleted }.distinctUntilChanged()
+    }
+    val onboardingCompleted by onboardingCompletedFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.onboardingCompleted
+    )
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
 
-    LaunchedEffect(settings.onboardingCompleted) {
-        if (!settings.onboardingCompleted && currentRoute == Routes.CORE) {
+    LaunchedEffect(onboardingCompleted) {
+        if (!onboardingCompleted && currentRoute == Routes.CORE) {
             navController.navigate(Routes.ONBOARDING) {
                 launchSingleTop = true
             }
         }
     }
 
-    val topDestinations = listOf(
-        TopNavItem(Routes.CORE, R.string.nav_core, Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
-        TopNavItem(Routes.ROUTINES, R.string.nav_routines, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
-        TopNavItem(Routes.MUSIC, R.string.nav_music, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
-        TopNavItem(Routes.NOW_PLAYING, R.string.nav_now_playing, Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
-        TopNavItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings)
-    )
+    val topDestinations = remember {
+        listOf(
+            TopNavItem(Routes.CORE, R.string.nav_core, Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
+            TopNavItem(Routes.ROUTINES, R.string.nav_routines, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
+            TopNavItem(Routes.MUSIC, R.string.nav_music, Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic),
+            TopNavItem(Routes.NOW_PLAYING, R.string.nav_now_playing, Icons.Filled.PlayCircle, Icons.Outlined.PlayCircle),
+            TopNavItem(Routes.SETTINGS, R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings)
+        )
+    }
 
-    val showChrome = currentRoute in setOf(
-        Routes.CORE, Routes.ROUTINES, Routes.MUSIC, Routes.NOW_PLAYING, Routes.SETTINGS
-    )
+    val chromeRoutes = remember {
+        setOf(Routes.CORE, Routes.ROUTINES, Routes.MUSIC, Routes.NOW_PLAYING, Routes.SETTINGS)
+    }
+    val showChrome = currentRoute in chromeRoutes
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
-        val navigateTopLevel: (String) -> Unit = { route ->
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
+        val navigateTopLevel: (String) -> Unit = remember(navController) {
+            { route ->
+                navController.navigate(route) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
                 }
-                launchSingleTop = true
-                restoreState = true
             }
         }
 
@@ -247,8 +253,14 @@ private fun ThiaRootApp(
                     }
 
                     composable(Routes.CORE) {
+                        val assistantState by viewModel.assistantState.collectAsStateWithLifecycle()
+                        val settings by viewModel.settings.collectAsStateWithLifecycle()
+                        val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+                        val commandLogs by viewModel.commandLogs.collectAsStateWithLifecycle()
+
                         JarvisCoreScreen(
                             assistantState = assistantState,
+                            liveAudioFlow = viewModel.liveAudio,
                             batterySaverMode = settings.batterySaverMode,
                             wakeWordEnabled = settings.wakeWordEnabled,
                             playbackState = playbackState,
@@ -270,6 +282,9 @@ private fun ThiaRootApp(
                     }
 
                     composable(Routes.ROUTINES) {
+                        val customCommands by viewModel.customCommands.collectAsStateWithLifecycle()
+                        val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+
                         CustomCommandsScreen(
                             commands = customCommands,
                             installedApps = installedApps,
@@ -281,6 +296,12 @@ private fun ThiaRootApp(
                     }
 
                     composable(Routes.MUSIC) {
+                        val allSongs by viewModel.allSongs.collectAsStateWithLifecycle()
+                        val likedSongs by viewModel.likedSongs.collectAsStateWithLifecycle()
+                        val likedSongIds by viewModel.likedSongIds.collectAsStateWithLifecycle()
+                        val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+                        val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+
                         MusicLibraryScreen(
                             allSongs = allSongs,
                             likedSongs = likedSongs,
@@ -301,6 +322,9 @@ private fun ThiaRootApp(
                     }
 
                     composable(Routes.NOW_PLAYING) {
+                        val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+                        val likedSongIds by viewModel.likedSongIds.collectAsStateWithLifecycle()
+
                         NowPlayingScreen(
                             playbackState = playbackState,
                             likedSongIds = likedSongIds,
@@ -315,11 +339,16 @@ private fun ThiaRootApp(
                     }
 
                     composable(Routes.SETTINGS) {
+                        val settings by viewModel.settings.collectAsStateWithLifecycle()
+                        val assistantState by viewModel.assistantState.collectAsStateWithLifecycle()
+                        val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+
                         SettingsScreen(
                             settings = settings,
                             assistantState = assistantState,
                             availableVoices = availableVoices,
                             onToggleWakeWordEnabled = { viewModel.setWakeWordEnabled(it) },
+                            onToggleSpeakWakeReply = { viewModel.setSpeakWakeReply(it) },
                             onSelectWakeEngine = { viewModel.setWakeWordEngine(it) },
                             onSelectSpeechEngine = { viewModel.setSpeechEngine(it) },
                             onSelectSpeechLanguage = { viewModel.setSpeechLanguage(it) },

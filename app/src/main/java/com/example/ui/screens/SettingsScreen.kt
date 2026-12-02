@@ -86,9 +86,9 @@ import com.example.voice.AssistantRuntimeState
 import com.example.voice.OfflineVoiceOption
 
 /**
- * Settings screen controlling THIA's custom "Thia" wake-word `.ppn` model, Indian English/Hindi/Hinglish
- * offline speech recognition, configurable local TTS voice, Battery-Saving Mode, microphone privacy,
- * and OEM reliability guides.
+ * Settings screen controlling THIA's custom "Thia" wake-word `.ppn` model, spoken wake reply toggle
+ * (OFF by default), whisper-tuned wake sensitivity, Indian English/Hindi/Hinglish offline STT,
+ * configurable local TTS voice, Battery-Saving Mode, microphone privacy, and OEM reliability guides.
  */
 @Composable
 fun SettingsScreen(
@@ -96,6 +96,7 @@ fun SettingsScreen(
     assistantState: AssistantRuntimeState,
     availableVoices: List<OfflineVoiceOption>,
     onToggleWakeWordEnabled: (Boolean) -> Unit,
+    onToggleSpeakWakeReply: (Boolean) -> Unit,
     onSelectWakeEngine: (WakeWordEngineType) -> Unit,
     onSelectSpeechEngine: (SpeechEngineType) -> Unit,
     onSelectSpeechLanguage: (SpeechLanguage) -> Unit,
@@ -126,13 +127,16 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) onImportCustomPpn(uri) }
 
-    val isAdminActive = remember(assistantState) { JarvisDeviceAdminReceiver.isAdminActive(context) }
-    val isAccessibilityActive = remember(assistantState) { JarvisAccessibilityService.isConnected() }
+    val isAdminActive = remember(assistantState.isServiceRunning) { JarvisDeviceAdminReceiver.isAdminActive(context) }
+    val isAccessibilityActive = remember(assistantState.isServiceRunning) { JarvisAccessibilityService.isConnected() }
+    val backgroundBrush = remember {
+        Brush.verticalGradient(listOf(VoidObsidian, DeepSpace, VoidObsidian))
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(VoidObsidian, DeepSpace, VoidObsidian)))
+            .background(backgroundBrush)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -181,6 +185,33 @@ fun SettingsScreen(
                         onCheckedChange = onToggleWakeWordEnabled,
                         colors = SwitchDefaults.colors(checkedThumbColor = VoidObsidian, checkedTrackColor = ArcCyan),
                         modifier = Modifier.testTag("wake_word_enabled_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Speak a reply after wake word (OFF by default -> chime only & instant listening)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Speak a reply after wake word",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "OFF (fastest): plays only a short chime and starts listening immediately.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.speakWakeReply,
+                        onCheckedChange = onToggleSpeakWakeReply,
+                        colors = SwitchDefaults.colors(checkedThumbColor = VoidObsidian, checkedTrackColor = ArcCyan),
+                        modifier = Modifier.testTag("speak_wake_reply_switch")
                     )
                 }
 
@@ -272,14 +303,20 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Wake Sensitivity", style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
+                    Text("Wake Sensitivity (Whisper Boost)", style = MaterialTheme.typography.bodyLarge, color = TextPrimary)
                     Text("${(settings.wakeSensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = ArcCyan)
                 }
+                Text(
+                    text = "Higher boosts whispered/soft voices & relaxes Indian English matching; lower reduces false triggers in loud rooms.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
                 Slider(
-                    value = settings.wakeSensitivity,
+                    value = settings.wakeSensitivity.coerceIn(0.15f, 0.95f),
                     onValueChange = onWakeSensitivityChange,
                     valueRange = 0.15f..0.95f,
-                    colors = SliderDefaults.colors(thumbColor = ArcCyan, activeTrackColor = ArcCyan, inactiveTrackColor = PanelElevated)
+                    colors = SliderDefaults.colors(thumbColor = ArcCyan, activeTrackColor = ArcCyan, inactiveTrackColor = PanelElevated),
+                    modifier = Modifier.testTag("wake_sensitivity_slider")
                 )
             }
         }
@@ -416,7 +453,7 @@ fun SettingsScreen(
                     Text("${"%.2f".format(settings.speechRate)}x", style = MaterialTheme.typography.labelMedium, color = ArcCyan)
                 }
                 Slider(
-                    value = settings.speechRate,
+                    value = settings.speechRate.coerceIn(0.7f, 1.4f),
                     onValueChange = onSpeechRateChange,
                     valueRange = 0.7f..1.4f,
                     colors = SliderDefaults.colors(thumbColor = ArcCyan, activeTrackColor = ArcCyan, inactiveTrackColor = PanelElevated)
@@ -427,7 +464,7 @@ fun SettingsScreen(
                     Text("${"%.2f".format(settings.ttsPitch)}", style = MaterialTheme.typography.labelMedium, color = ArcCyan)
                 }
                 Slider(
-                    value = settings.ttsPitch,
+                    value = settings.ttsPitch.coerceIn(0.75f, 1.25f),
                     onValueChange = onTtsPitchChange,
                     valueRange = 0.75f..1.25f,
                     colors = SliderDefaults.colors(thumbColor = ArcCyan, activeTrackColor = ArcCyan, inactiveTrackColor = PanelElevated)

@@ -16,15 +16,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
- * Offline-first wrapper around Android's built-in SpeechRecognizer tailored for Indian English (en-IN)
- * and Hindi (hi-IN).
+ * Pre-warmed, reusable offline-first wrapper around Android's built-in SpeechRecognizer
+ * tailored for Indian English (en-IN) and Hindi (hi-IN).
  *
- * Uses `SpeechRecognizer.createOnDeviceSpeechRecognizer` on Android 12+ when available, and sets
- * `RecognizerIntent.EXTRA_PREFER_OFFLINE = true` so recognition runs locally without uploading audio.
- * Serves both as a primary selectable recognizer and as an automatic fallback when a Vosk ZIP
- * has not been installed yet.
+ * Performance optimizations:
+ * - Pre-creates and keeps a warm [SpeechRecognizer] instance on the Main thread via [warmUp]
+ *   so there is no cold binder startup delay after the wake word fires.
+ * - Uses shorter end-of-speech silence windows (700–850 ms) for snappy command execution.
+ * - Fast-paths "nothing" / "kuch nahi" dismissal immediately on partial results.
  */
 class AndroidOfflineSpeechRecognizer(private val context: Context) {
+
+    private var warmRecognizer: SpeechRecognizer? = null
 
     fun isAvailable(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -37,12 +40,54 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
     }
 
     /**
-     * Captures one utterance on Android's Main thread (required by SpeechRecognizer),
+     * Pre-creates the Android SpeechRecognizer on the Main thread so it is warm and ready.
+     */
+    suspend fun warmUp() {
+        if (!isAvailable()) return
+        withContext(Dispatchers.Main.immediate) {
+            ensureRecognizerOnMain()
+        }
+    }
+
+    private fun ensureRecognizerOnMain(): SpeechRecognizer? {
+        warmRecognizer?.let { return it }
+        return runCatching {
+            val created = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            ) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+            }
+            warmRecognizer = created
+            created
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to pre-create Android SpeechRecognizer", err)
+        }.getOrNull()
+    }
+
+    private fun destroyRecognizerOnMain() {
+        runCatching { warmRecognizer?.cancel() }
+        runCatching { warmRecognizer?.destroy() }
+        warmRecognizer = null
+    }
+
+    /**
+     * Releases the warm recognizer when the service stops.
+     */
+    suspend fun release() {
+        withContext(Dispatchers.Main.immediate) {
+            destroyRecognizerOnMain()
+        }
+    }
+
+    /**
+     * Captures one utterance on Android's Main thread using the pre-warmed SpeechRecognizer,
      * streaming live RMS amplitude and partial transcripts back to the HUD.
      */
     suspend fun listenOnce(
         language: SpeechLanguage,
-        timeoutMs: Long = 9_000L,
+        timeoutMs: Long = 7_500L,
         onAmplitude: (Float) -> Unit,
         onPartialTranscript: (String) -> Unit
     ): String {
@@ -51,52 +96,55 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
         return withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.Main.immediate) {
                 suspendCancellableCoroutine<String> { cont ->
-                    var recognizer: SpeechRecognizer? = null
                     var lastPartial = ""
+                    var finished = false
 
-                    fun cleanup() {
-                        runCatching { recognizer?.stopListening() }
-                        runCatching { recognizer?.destroy() }
-                        recognizer = null
+                    fun finish(result: String, recreateOnNext: Boolean = false) {
+                        if (finished) return
+                        finished = true
                         onAmplitude(0f)
+                        if (recreateOnNext) {
+                            destroyRecognizerOnMain()
+                        } else {
+                            runCatching { warmRecognizer?.stopListening() }
+                        }
+                        if (cont.isActive) cont.resume(result)
                     }
 
                     try {
-                        recognizer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-                        ) {
-                            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                        } else {
-                            SpeechRecognizer.createSpeechRecognizer(context)
+                        val recognizer = ensureRecognizerOnMain()
+                        if (recognizer == null) {
+                            finish("", recreateOnNext = true)
+                            return@suspendCancellableCoroutine
                         }
 
-                        recognizer?.setRecognitionListener(object : RecognitionListener {
+                        recognizer.setRecognitionListener(object : RecognitionListener {
                             override fun onReadyForSpeech(params: Bundle?) = Unit
                             override fun onBeginningOfSpeech() = Unit
 
                             override fun onRmsChanged(rmsdB: Float) {
-                                // Map SpeechRecognizer rmsdB (-2..10 dB) into 0f..1f for the glowing orb
                                 val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                                 onAmplitude(normalized)
                             }
 
                             override fun onBufferReceived(buffer: ByteArray?) = Unit
+
                             override fun onEndOfSpeech() {
                                 onAmplitude(0f)
                             }
 
                             override fun onError(error: Int) {
                                 Log.w(TAG, "Android SpeechRecognizer error code=$error")
-                                val fallback = lastPartial.trim()
-                                cleanup()
-                                if (cont.isActive) cont.resume(fallback)
+                                val shouldReset = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                                    error == SpeechRecognizer.ERROR_CLIENT ||
+                                    error == SpeechRecognizer.ERROR_AUDIO
+                                finish(lastPartial.trim(), recreateOnNext = shouldReset)
                             }
 
                             override fun onResults(results: Bundle?) {
                                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                 val best = matches?.firstOrNull()?.trim().orEmpty().ifBlank { lastPartial }
-                                cleanup()
-                                if (cont.isActive) cont.resume(best)
+                                finish(best, recreateOnNext = false)
                             }
 
                             override fun onPartialResults(partialResults: Bundle?) {
@@ -108,6 +156,11 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
                                 if (partial.isNotBlank()) {
                                     lastPartial = partial
                                     onPartialTranscript(partial)
+                                    val lower = partial.lowercase()
+                                    if (lower == "nothing" || lower == "kuch nahi" || lower == "never mind") {
+                                        runCatching { recognizer.cancel() }
+                                        finish(partial, recreateOnNext = false)
+                                    }
                                 }
                             }
 
@@ -121,19 +174,19 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
                             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
                         }
 
-                        recognizer?.startListening(intent)
+                        recognizer.startListening(intent)
 
                         cont.invokeOnCancellation {
-                            cleanup()
+                            runCatching { warmRecognizer?.cancel() }
+                            onAmplitude(0f)
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to start Android offline SpeechRecognizer", e)
-                        cleanup()
-                        if (cont.isActive) cont.resume("")
+                        finish("", recreateOnNext = true)
                     }
                 }
             }

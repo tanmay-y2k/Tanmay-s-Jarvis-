@@ -93,37 +93,46 @@ class DeviceCommandExecutor(
      * then built-in intents, executes offline, and logs locally to Room.
      */
     suspend fun handleSpokenText(rawText: String): ExecutionResult {
-        val settings = preferences.getSettingsOnce()
-        val useHindi = conversationEngine.shouldUseHindi(rawText, settings.responseLanguage)
+        return try {
+            val settings = preferences.getSettingsOnce()
+            val useHindi = conversationEngine.shouldUseHindi(rawText, settings.responseLanguage)
 
-        // 1. Check immediate accidental-wake dismissal ("nothing", "kuch nahi") first!
-        val parsed = IntentParser.parse(rawText, expectingConfirmation = hasPendingConfirmation())
-        if (parsed is JarvisIntent.DismissWake) {
-            pendingChoice = null
-            return ExecutionResult(
-                spokenResponse = if (useHindi) "Theek hai, main standby par hoon." else "Standing by.",
-                expectFollowUp = false,
-                silentDismiss = true
+            // 1. Check immediate accidental-wake dismissal ("nothing", "kuch nahi") first!
+            val parsed = IntentParser.parse(rawText, expectingConfirmation = hasPendingConfirmation())
+            if (parsed is JarvisIntent.DismissWake) {
+                pendingChoice = null
+                return ExecutionResult(
+                    spokenResponse = if (useHindi) "Theek hai, main standby par hoon." else "Standing by.",
+                    expectFollowUp = false,
+                    silentDismiss = true
+                )
+            }
+
+            // 2. If not answering a pending confirmation, check user-created Custom Commands / Routines!
+            if (!hasPendingConfirmation()) {
+                val customMatch = runCatching { customCommandRepository.findMatchingCommand(rawText) }.getOrNull()
+                if (customMatch != null) {
+                    val result = executeCustomRoutine(customMatch, useHindi)
+                    runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                    return result
+                }
+            }
+
+            val result = execute(parsed, useHindi)
+            if (!result.silentDismiss) {
+                runCatching {
+                    musicRepository.logCommand(spoken = rawText, response = result.spokenResponse)
+                }
+            }
+            result
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "Safe catch in handleSpokenText for \"$rawText\"", t)
+            ExecutionResult(
+                spokenResponse = "Sorry, I hit an error running that command."
             )
         }
-
-        // 2. If not answering a pending confirmation, check user-created Custom Commands / Routines!
-        if (!hasPendingConfirmation()) {
-            val customMatch = customCommandRepository.findMatchingCommand(rawText)
-            if (customMatch != null) {
-                val result = executeCustomRoutine(customMatch, useHindi)
-                runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
-                return result
-            }
-        }
-
-        val result = execute(parsed, useHindi)
-        if (!result.silentDismiss) {
-            runCatching {
-                musicRepository.logCommand(spoken = rawText, response = result.spokenResponse)
-            }
-        }
-        return result
     }
 
     private suspend fun execute(intent: JarvisIntent, hindi: Boolean): ExecutionResult {

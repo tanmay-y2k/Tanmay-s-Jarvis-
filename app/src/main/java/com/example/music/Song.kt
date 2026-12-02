@@ -1,10 +1,12 @@
 package com.example.music
 
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 
 /**
  * Represents a local MP3 / audio file scanned from Android's MediaStore.
  */
+@Immutable
 data class Song(
     val id: Long,
     val title: String,
@@ -18,6 +20,7 @@ data class Song(
 /**
  * UI-friendly playlist combining Room playlist metadata with resolved [Song] items.
  */
+@Immutable
 data class PlaylistModel(
     val id: Long,
     val name: String,
@@ -27,6 +30,7 @@ data class PlaylistModel(
 /**
  * Live playback snapshot emitted by [MusicController] for both Compose UI and voice responses.
  */
+@Immutable
 data class PlaybackUiState(
     val currentSong: Song? = null,
     val queue: List<Song> = emptyList(),

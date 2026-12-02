@@ -9,6 +9,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.JarvisApplication
@@ -27,7 +28,11 @@ import com.example.system.InstalledApp
 import com.example.voice.AssistantMode
 import com.example.voice.AssistantRuntimeState
 import com.example.voice.JarvisStateHolder
+import com.example.voice.LiveAudioTelemetry
+import com.example.voice.OfflineVoicePipeline
 import com.example.voice.OfflineVoiceOption
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -42,6 +47,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val app = application as JarvisApplication
 
     val assistantState: StateFlow<AssistantRuntimeState> = JarvisStateHolder.state
+
+    val liveAudio: StateFlow<LiveAudioTelemetry> = JarvisStateHolder.liveAudio
 
     val settings: StateFlow<JarvisSettings> = app.preferences.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -116,7 +123,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
         JarvisStateHolder.update {
-            it.copy(batteryPercent = pct, isCharging = charging)
+            if (it.batteryPercent == pct && it.isCharging == charging) it
+            else it.copy(batteryPercent = pct, isCharging = charging)
         }
     }
 
@@ -127,7 +135,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val caps = cm.getNetworkCapabilities(network)
             caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         }.getOrDefault(false)
-        JarvisStateHolder.update { it.copy(isDeviceOnline = online) }
+        JarvisStateHolder.update {
+            if (it.isDeviceOnline == online) it else it.copy(isDeviceOnline = online)
+        }
     }
 
     override fun onCleared() {
@@ -138,8 +148,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== ASSISTANT & MODEL CONTROLS ====================
 
     fun checkOfflineModelsStatus() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val currentSettings = app.preferences.getSettingsOnce()
+            OfflineVoicePipeline.setLiveSensitivity(currentSettings.wakeSensitivity)
             val dir = app.voskModelManager.ensureModelReady(currentSettings.speechLanguage)
             val ppn = app.wakeWordModelManager.ensureCustomPpnReady()
             JarvisStateHolder.update {
@@ -190,41 +201,53 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val trimmed = commandText.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            JarvisStateHolder.update {
-                it.copy(
-                    lastFinalTranscript = trimmed,
-                    partialTranscript = "",
-                    mode = if (it.isServiceRunning) AssistantMode.PROCESSING else it.mode,
-                    statusDetail = "Processing: \"$trimmed\""
-                )
-            }
-            val result = app.commandExecutor.handleSpokenText(trimmed)
-            if (result.silentDismiss) {
+            try {
+                JarvisStateHolder.resetLiveAudio()
+                JarvisStateHolder.update {
+                    it.copy(
+                        lastFinalTranscript = trimmed,
+                        mode = if (it.isServiceRunning) AssistantMode.PROCESSING else it.mode,
+                        statusDetail = "Processing: \"$trimmed\""
+                    )
+                }
+                val result = app.commandExecutor.handleSpokenText(trimmed)
+                if (result.silentDismiss) {
+                    JarvisStateHolder.update {
+                        it.copy(
+                            lastAssistantReply = result.spokenResponse,
+                            statusDetail = "Dismissed (\"$trimmed\") • Standing by.",
+                            mode = if (it.isServiceRunning) AssistantMode.STANDBY_WAKE_WORD else AssistantMode.OFFLINE
+                        )
+                    }
+                    return@launch
+                }
+
                 JarvisStateHolder.update {
                     it.copy(
                         lastAssistantReply = result.spokenResponse,
-                        statusDetail = "Dismissed (\"$trimmed\") • Standing by.",
+                        statusDetail = result.spokenResponse,
+                        mode = if (it.isServiceRunning) AssistantMode.STANDBY_WAKE_WORD else it.mode
+                    )
+                }
+                // Fire reply speech asynchronously so UI & commands stay snappy
+                app.ttsEngine.speakAsync(result.spokenResponse)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "Manual command execution failed safely", t)
+                JarvisStateHolder.update {
+                    it.copy(
+                        lastAssistantReply = "Sorry, something went wrong running that command.",
+                        statusDetail = "Recovered from command error",
                         mode = if (it.isServiceRunning) AssistantMode.STANDBY_WAKE_WORD else AssistantMode.OFFLINE
                     )
                 }
-                return@launch
-            }
-
-            JarvisStateHolder.update {
-                it.copy(
-                    lastAssistantReply = result.spokenResponse,
-                    statusDetail = result.spokenResponse
-                )
-            }
-            app.ttsEngine.speakAndAwait(result.spokenResponse)
-            if (assistantState.value.isServiceRunning) {
-                JarvisStateHolder.update { it.copy(mode = AssistantMode.STANDBY_WAKE_WORD) }
             }
         }
     }
 
     fun importVoskModelZip(uri: Uri) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             JarvisStateHolder.update {
                 it.copy(isImportingModel = true, modelInfoLabel = "Extracting offline Vosk model...")
             }
@@ -254,7 +277,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun importCustomThiaPpn(uri: Uri) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             JarvisStateHolder.update {
                 it.copy(isImportingModel = true, ppnInfoLabel = "Importing custom Thia .ppn model...")
             }
@@ -286,19 +309,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== CUSTOM COMMANDS / ROUTINES ====================
 
     fun saveCustomCommand(command: CustomCommandEntity) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             app.customCommandRepository.save(command)
         }
     }
 
     fun deleteCustomCommand(id: Long) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             app.customCommandRepository.delete(id)
         }
     }
 
     fun refreshInstalledApps() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             app.appLauncherManager.refreshInstalledApps()
         }
     }
@@ -306,7 +329,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     // ==================== MP3 PLAYER & ROOM ACTIONS ====================
 
     fun refreshMusicLibrary() {
-        viewModelScope.launch { app.musicRepository.refreshSongs() }
+        viewModelScope.launch(Dispatchers.IO) { app.musicRepository.refreshSongs() }
     }
 
     fun playSongFromList(songs: List<Song>, index: Int) {
@@ -349,28 +372,28 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun getMediaVolumePercent(): Float = app.musicController.getVolumePercent() / 100f
 
     fun toggleLikeSong(songId: Long) {
-        viewModelScope.launch { app.musicRepository.toggleLike(songId) }
+        viewModelScope.launch(Dispatchers.IO) { app.musicRepository.toggleLike(songId) }
     }
 
     fun createPlaylist(name: String) {
         if (name.isBlank()) return
-        viewModelScope.launch { app.musicRepository.createPlaylist(name) }
+        viewModelScope.launch(Dispatchers.IO) { app.musicRepository.createPlaylist(name) }
     }
 
     fun deletePlaylist(playlistId: Long) {
-        viewModelScope.launch { app.musicRepository.deletePlaylist(playlistId) }
+        viewModelScope.launch(Dispatchers.IO) { app.musicRepository.deletePlaylist(playlistId) }
     }
 
     fun addSongToPlaylist(playlistId: Long, songId: Long) {
-        viewModelScope.launch { app.musicRepository.addSongToPlaylist(playlistId, songId) }
+        viewModelScope.launch(Dispatchers.IO) { app.musicRepository.addSongToPlaylist(playlistId, songId) }
     }
 
     fun removeSongFromPlaylist(playlistId: Long, songId: Long) {
-        viewModelScope.launch { app.musicRepository.removeSongFromPlaylist(playlistId, songId) }
+        viewModelScope.launch(Dispatchers.IO) { app.musicRepository.removeSongFromPlaylist(playlistId, songId) }
     }
 
     fun clearCommandLogs() {
-        viewModelScope.launch { app.musicRepository.clearLogs() }
+        viewModelScope.launch(Dispatchers.IO) { app.musicRepository.clearLogs() }
     }
 
     // ==================== SETTINGS ====================
@@ -386,6 +409,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setWakeWordEnabled(enabled: Boolean) {
         viewModelScope.launch {
             app.preferences.setWakeWordEnabled(enabled)
+            JarvisForegroundService.reloadSettings(app)
+        }
+    }
+
+    fun setSpeakWakeReply(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setSpeakWakeReply(enabled)
             JarvisForegroundService.reloadSettings(app)
         }
     }
@@ -423,7 +453,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setWakeSensitivity(value: Float) {
-        viewModelScope.launch { app.preferences.setWakeSensitivity(value) }
+        OfflineVoicePipeline.setLiveSensitivity(value)
+        viewModelScope.launch {
+            app.preferences.setWakeSensitivity(value)
+            if (settings.value.wakeWordEngine == WakeWordEngineType.PORCUPINE_CUSTOM_THIA &&
+                assistantState.value.isServiceRunning
+            ) {
+                JarvisForegroundService.reloadSettings(app)
+            }
+        }
     }
 
     fun setTtsVoice(voiceName: String) {
@@ -455,5 +493,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             app.preferences.setBatterySaverMode(enabled)
             JarvisForegroundService.reloadSettings(app)
         }
+    }
+
+    companion object {
+        private const val TAG = "JarvisViewModel"
     }
 }

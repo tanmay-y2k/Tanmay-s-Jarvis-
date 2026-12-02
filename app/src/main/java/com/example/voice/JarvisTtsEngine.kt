@@ -8,16 +8,22 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.UUID
 import kotlin.coroutines.resume
 
+@Immutable
 data class OfflineVoiceOption(
     val name: String,
     val displayLabel: String,
@@ -26,12 +32,14 @@ data class OfflineVoiceOption(
 
 /**
  * Offline Android Text-to-Speech engine supporting Indian English (`en-IN`), Hindi (`hi-IN`),
- * and configurable local voices. Never uses cloud TTS synthesis.
+ * and configurable local voices. Pre-warmed on app launch and reused across commands.
+ * Never uses cloud TTS synthesis.
  */
 class JarvisTtsEngine(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private val readyDeferred = CompletableDeferred<Boolean>()
+    private val ttsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private val _availableOfflineVoices = MutableStateFlow<List<OfflineVoiceOption>>(emptyList())
@@ -78,6 +86,13 @@ class JarvisTtsEngine(private val context: Context) {
                 readyDeferred.complete(false)
             }
         }
+    }
+
+    /**
+     * Ensures the TTS binder is warm before the first spoken reply.
+     */
+    suspend fun warmUp(): Boolean {
+        return withTimeoutOrNull(3_000L) { readyDeferred.await() } ?: false
     }
 
     private fun loadOfflineVoiceList(engine: TextToSpeech) {
@@ -132,6 +147,20 @@ class JarvisTtsEngine(private val context: Context) {
     }
 
     /**
+     * Fire-and-forget offline speech so command execution and wake listening never block on TTS.
+     */
+    fun speakAsync(text: String, onFinished: (() -> Unit)? = null) {
+        if (text.isBlank()) {
+            onFinished?.invoke()
+            return
+        }
+        ttsScope.launch {
+            runCatching { speakAndAwait(text) }
+            onFinished?.invoke()
+        }
+    }
+
+    /**
      * Speaks [text] completely offline and suspends until speech completes.
      */
     suspend fun speakAndAwait(text: String) {
@@ -180,13 +209,13 @@ class JarvisTtsEngine(private val context: Context) {
     }
 
     fun stopSpeaking() {
-        tts?.stop()
-        audioManager.abandonAudioFocusRequest(focusRequest)
+        runCatching { tts?.stop() }
+        runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
     }
 
     fun shutdown() {
-        tts?.stop()
-        tts?.shutdown()
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
         tts = null
     }
 

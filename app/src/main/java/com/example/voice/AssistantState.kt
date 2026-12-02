@@ -1,9 +1,12 @@
 package com.example.voice
 
+import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Operational state of the Thia offline voice pipeline, mapped cleanly to the
@@ -22,8 +25,20 @@ enum class AssistantMode(val hudLabel: String, val corePhase: String) {
 }
 
 /**
- * Shared real-time telemetry state observed by the Thia HUD UI and Foreground Notification.
+ * High-frequency live microphone telemetry separated from [AssistantRuntimeState] so
+ * amplitude & partial transcript ticks ONLY recompose the orb/waveform and transcript line
+ * (and never the rest of the screen). Throttled to ~15 updates per second (~66 ms).
  */
+@Immutable
+data class LiveAudioTelemetry(
+    val audioAmplitude: Float = 0f,
+    val partialTranscript: String = ""
+)
+
+/**
+ * Low-frequency operational telemetry state observed by the Thia HUD UI and Foreground Notification.
+ */
+@Immutable
 data class AssistantRuntimeState(
     val isServiceRunning: Boolean = false,
     val isMicActive: Boolean = false,
@@ -31,8 +46,6 @@ data class AssistantRuntimeState(
     val mode: AssistantMode = AssistantMode.OFFLINE,
     val activeWakeEngineLabel: String = "Vosk Offline Grammar",
     val activeSpeechEngineLabel: String = "Auto Offline (en-IN)",
-    val audioAmplitude: Float = 0f,
-    val partialTranscript: String = "",
     val lastFinalTranscript: String = "",
     val lastAssistantReply: String = "Say \"Thia\" or tap the core. Say \"nothing\" to cancel accidental wake-ups.",
     val statusDetail: String = "100% offline core ready.",
@@ -51,10 +64,67 @@ data class AssistantRuntimeState(
  * and the Jetpack Compose UI layer.
  */
 object JarvisStateHolder {
+    private const val UI_THROTTLE_MS = 66L // ~15 FPS max for audio amplitude & partial transcripts
+
     private val _state = MutableStateFlow(AssistantRuntimeState())
     val state: StateFlow<AssistantRuntimeState> = _state.asStateFlow()
 
+    private val _liveAudio = MutableStateFlow(LiveAudioTelemetry())
+    val liveAudio: StateFlow<LiveAudioTelemetry> = _liveAudio.asStateFlow()
+
+    private val lastAmpEmitMs = AtomicLong(0L)
+    private val lastPartialEmitMs = AtomicLong(0L)
+
     fun update(transform: (AssistantRuntimeState) -> AssistantRuntimeState) {
         _state.update(transform)
+    }
+
+    /**
+     * Emits microphone amplitude to the UI at most ~15 times/sec (always passes 0f immediately).
+     */
+    fun updateAmplitude(amplitude: Float) {
+        val clamped = amplitude.coerceIn(0f, 1f)
+        val now = SystemClock.elapsedRealtime()
+        if (clamped == 0f) {
+            lastAmpEmitMs.set(now)
+            if (_liveAudio.value.audioAmplitude != 0f) {
+                _liveAudio.update { it.copy(audioAmplitude = 0f) }
+            }
+            return
+        }
+        val prev = lastAmpEmitMs.get()
+        if (now - prev >= UI_THROTTLE_MS && lastAmpEmitMs.compareAndSet(prev, now)) {
+            _liveAudio.update { it.copy(audioAmplitude = clamped) }
+        }
+    }
+
+    /**
+     * Emits live partial speech transcripts at most ~15 times/sec (always passes blank clears immediately).
+     */
+    fun updatePartialTranscript(partial: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (partial.isEmpty()) {
+            lastPartialEmitMs.set(now)
+            if (_liveAudio.value.partialTranscript.isNotEmpty()) {
+                _liveAudio.update { it.copy(partialTranscript = "") }
+            }
+            return
+        }
+        val prev = lastPartialEmitMs.get()
+        if (now - prev >= UI_THROTTLE_MS && lastPartialEmitMs.compareAndSet(prev, now)) {
+            if (_liveAudio.value.partialTranscript != partial) {
+                _liveAudio.update { it.copy(partialTranscript = partial) }
+            }
+        }
+    }
+
+    fun resetLiveAudio() {
+        val now = SystemClock.elapsedRealtime()
+        lastAmpEmitMs.set(now)
+        lastPartialEmitMs.set(now)
+        val cur = _liveAudio.value
+        if (cur.audioAmplitude != 0f || cur.partialTranscript.isNotEmpty()) {
+            _liveAudio.value = LiveAudioTelemetry()
+        }
     }
 }

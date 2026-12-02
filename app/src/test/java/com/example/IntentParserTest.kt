@@ -5,14 +5,16 @@ import com.example.nlp.FuzzyMatcher
 import com.example.nlp.IntentParser
 import com.example.nlp.JarvisIntent
 import com.example.nlp.SettingsTarget
+import com.example.voice.WakeWordMatcher
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * Local JVM unit tests verifying THIA offline intent parsing across Indian English,
  * Hinglish, Devanagari Hindi, accidental-wake dismissal ("nothing"), app launching,
- * device controls, alarms/timers, music, and fuzzy matching.
+ * device controls, alarms/timers, music, fuzzy matching, and whisper-friendly wake matching.
  */
 class IntentParserTest {
 
@@ -73,5 +75,28 @@ class IntentParserTest {
         val matches = FuzzyMatcher.findMatches("jonatan", contacts, { it })
         assertTrue(matches.isNotEmpty())
         assertEquals("Jonathan Miller", matches.first().item)
+    }
+
+    @Test
+    fun wakeWordMatcherHandlesIndianVariantsAndRejectsSentences() {
+        val defaultSens = 0.78f
+        val variants = listOf(
+            "thia", "thea", "tia", "thiya", "theya", "tiya", "diya", "dia", "tea a",
+            "hey thia", "ok thea", "hello tia", "hey diya", "ok tea a"
+        )
+        variants.forEach { phrase ->
+            assertTrue("Expected wake match for '$phrase'", WakeWordMatcher.matches(phrase, defaultSens))
+        }
+
+        // Longer normal sentences containing similar words must NOT falsely wake
+        assertFalse(WakeWordMatcher.matches("I met diya at the market today", defaultSens))
+        assertFalse(WakeWordMatcher.matches("please bring tea and biscuits", defaultSens))
+        assertFalse(WakeWordMatcher.matches("the weather is nice", defaultSens))
+        assertFalse(WakeWordMatcher.matches("tea", defaultSens))
+        assertFalse(WakeWordMatcher.matches("this", defaultSens))
+
+        // Low sensitivity is stricter on soft variants like standalone "dia"
+        assertFalse(WakeWordMatcher.matches("dia", 0.25f))
+        assertTrue(WakeWordMatcher.matches("thia", 0.25f))
     }
 }

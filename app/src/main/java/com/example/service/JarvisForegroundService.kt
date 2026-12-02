@@ -23,9 +23,11 @@ import androidx.core.content.ContextCompat
 import com.example.JarvisApplication
 import com.example.MainActivity
 import com.example.R
+import com.example.data.prefs.JarvisSettings
 import com.example.voice.AssistantMode
 import com.example.voice.JarvisStateHolder
 import com.example.voice.OfflineVoicePipeline
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,13 +40,16 @@ import kotlinx.coroutines.launch
 /**
  * Compliant always-on offline microphone Foreground Service (`foregroundServiceType="microphone"`) for THIA.
  *
- * Key upgrades:
- * - Listens offline for the custom wake word "Thia" (via trained `.ppn` Porcupine model or zero-key Vosk grammar).
- * - Responds naturally on wake ("Yes, I'm listening." / "Haan, boliye.") before capturing the user's command.
- * - Immediately stops hearing and returns quietly to STANDBY when the user says "nothing" / "kuch nahi"
- *   to prevent accidental wake-ups.
- * - Respects Battery-Saving Mode (avoids holding unnecessary wake locks) & wake-word enable/disable toggle.
- * - Handles Android 12/14/15/16 background microphone restrictions safely with zero hidden recording.
+ * Low-Latency & Safety Architecture:
+ * - Pre-warms Vosk wake + command recognizers, Android offline SpeechRecognizer, TTS, and activation chime
+ *   on startup so there is zero cold-start lag after saying "Thia".
+ * - Plays ONLY a non-blocking fire-and-forget activation chime after wake detection by default (no spoken
+ *   wake greeting unless the user enables "Speak a reply after wake word" in Settings).
+ * - Uses a single continuous AudioRecord handover when Vosk is active so the first words after "Thia"
+ *   are captured immediately with zero mic gap.
+ * - Executes intents immediately on final text without waiting for reply TTS to finish.
+ * - Immediately stops hearing and returns quietly to STANDBY when the user says "nothing" / "kuch nahi".
+ * - Wraps every command & loop step in safe try/catch guards so no single failure ever crashes the app.
  */
 class JarvisForegroundService : Service() {
 
@@ -52,6 +57,9 @@ class JarvisForegroundService : Service() {
     private lateinit var pipeline: OfflineVoicePipeline
     private var wakeLock: PowerManager.WakeLock? = null
     private var listeningLoopJob: Job? = null
+
+    // Pre-allocated ToneGenerator for zero-latency non-blocking activation chime
+    private var chimeToneGenerator: ToneGenerator? = null
 
     @Volatile
     private var isPaused: Boolean = false
@@ -69,6 +77,7 @@ class JarvisForegroundService : Service() {
         super.onCreate()
         ensureNotificationChannels(this)
         pipeline = OfflineVoicePipeline(this, app.voskModelManager, app.wakeWordModelManager)
+        chimeToneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55) }.getOrNull()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -83,6 +92,7 @@ class JarvisForegroundService : Service() {
                 isPaused = true
                 listeningLoopJob?.cancel()
                 pipeline.stopActiveCapture()
+                JarvisStateHolder.resetLiveAudio()
                 releaseCpuWakeLock()
                 updateStateAndNotification(
                     mode = AssistantMode.PAUSED,
@@ -116,7 +126,10 @@ class JarvisForegroundService : Service() {
             ACTION_EXECUTE_TEXT -> {
                 val commandText = intent.getStringExtra(EXTRA_COMMAND_TEXT).orEmpty()
                 if (commandText.isNotBlank()) {
-                    serviceScope.launch { executeTypedOrVoiceText(commandText, speakReply = true) }
+                    serviceScope.launch {
+                        runCatching { executeTypedOrVoiceText(commandText, speakReply = true) }
+                            .onFailure { Log.e(TAG, "Text command failed safely", it) }
+                    }
                 }
                 return START_STICKY
             }
@@ -190,15 +203,20 @@ class JarvisForegroundService : Service() {
         listeningLoopJob = serviceScope.launch {
             updateStateAndNotification(
                 mode = AssistantMode.INITIALIZING,
-                detail = "Initializing offline voice engines..."
+                detail = "Warming up offline voice engines..."
             )
 
             val settings = app.preferences.getSettingsOnce()
+            OfflineVoicePipeline.setLiveSensitivity(settings.wakeSensitivity)
             app.ttsEngine.updateVoiceParams(
                 rate = settings.speechRate,
                 pitchValue = settings.ttsPitch,
                 voiceName = settings.selectedTtsVoiceName
             )
+
+            // Pre-warm TTS and Android SpeechRecognizer concurrently while Vosk loads
+            launch { app.ttsEngine.warmUp() }
+            launch { pipeline.warmUpEngines() }
 
             // Only hold a CPU wake lock when battery-saver mode is OFF
             if (settings.batterySaverMode) {
@@ -217,89 +235,124 @@ class JarvisForegroundService : Service() {
                     hasCustomPpnModel = customPpn != null,
                     ppnInfoLabel = if (customPpn != null) "Custom Thia model ready (${customPpn.name})" else "No custom thia_en_android.ppn imported yet",
                     modelInfoLabel = when {
-                        voskLoaded -> "Vosk offline model loaded"
+                        voskLoaded -> "Vosk offline model warm & ready"
                         androidSttReady -> "Using Android Offline STT fallback (Vosk ZIP optional)"
                         else -> "Install Vosk en-IN/hi-IN ZIP in Settings"
                     }
                 )
             }
 
-            // Can we listen for wake word at all?
             val canWakeWord = (customPpn != null && settings.porcupineAccessKey.isNotBlank()) || voskLoaded
 
             while (isActive && !isPaused) {
-                val currentSettings = app.preferences.getSettingsOnce()
-                val shouldSkipWake = manualTriggerRequested
-                manualTriggerRequested = false
+                try {
+                    val currentSettings = app.preferences.getSettingsOnce()
+                    val shouldSkipWake = manualTriggerRequested
+                    manualTriggerRequested = false
 
-                if (!shouldSkipWake) {
-                    if (!currentSettings.wakeWordEnabled) {
-                        JarvisStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
+                    var capturedInSingleStream: String? = null
+
+                    if (!shouldSkipWake) {
+                        if (!currentSettings.wakeWordEnabled) {
+                            JarvisStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
+                            JarvisStateHolder.resetLiveAudio()
+                            updateStateAndNotification(
+                                mode = AssistantMode.STANDBY_WAKE_WORD,
+                                detail = "Wake word disabled • Tap orb or Listen Now to speak"
+                            )
+                            delay(30_000L)
+                            continue
+                        }
+
+                        if (!canWakeWord) {
+                            JarvisStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
+                            JarvisStateHolder.resetLiveAudio()
+                            updateStateAndNotification(
+                                mode = if (androidSttReady) AssistantMode.STANDBY_WAKE_WORD else AssistantMode.MODEL_MISSING,
+                                detail = if (androidSttReady) {
+                                    "Tap orb to speak (import Thia .ppn or Vosk ZIP for hands-free wake word)"
+                                } else {
+                                    "Import Vosk en-IN ZIP or Thia .ppn in Settings"
+                                }
+                            )
+                            delay(30_000L)
+                            continue
+                        }
+
                         updateStateAndNotification(
                             mode = AssistantMode.STANDBY_WAKE_WORD,
-                            detail = "Wake word disabled • Tap orb or Listen Now to speak"
+                            detail = "Offline standby • Say \"Thia\""
                         )
-                        // Idle quietly without spinning CPU until user triggers Listen Now or re-enables wake word
-                        delay(30_000L)
-                        continue
-                    }
 
-                    if (!canWakeWord) {
-                        JarvisStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
-                        updateStateAndNotification(
-                            mode = if (androidSttReady) AssistantMode.STANDBY_WAKE_WORD else AssistantMode.MODEL_MISSING,
-                            detail = if (androidSttReady) {
-                                "Tap orb to speak (import Thia .ppn or Vosk ZIP for hands-free wake word)"
-                            } else {
-                                "Import Vosk en-IN ZIP or Thia .ppn in Settings"
+                        val wakeOutcome = pipeline.awaitWakeAndCaptureCommand(
+                            settings = currentSettings,
+                            onWakeDetected = {
+                                // Fire-and-forget non-blocking chime + immediate HUD switch to LISTENING
+                                playActivationChime()
+                                JarvisStateHolder.updatePartialTranscript("")
+                                updateStateAndNotification(
+                                    mode = AssistantMode.LISTENING_COMMAND,
+                                    detail = "Listening (${currentSettings.speechLanguage.bcp47}) • Say \"nothing\" to cancel"
+                                )
+                            },
+                            onAmplitude = { amp -> JarvisStateHolder.updateAmplitude(amp) },
+                            onPartialTranscript = { partial -> JarvisStateHolder.updatePartialTranscript(partial) },
+                            onWakeEngineResolved = { label ->
+                                JarvisStateHolder.update { it.copy(activeWakeEngineLabel = label) }
+                            },
+                            onSpeechEngineResolved = { label ->
+                                JarvisStateHolder.update { it.copy(activeSpeechEngineLabel = label) }
                             }
                         )
-                        delay(30_000L)
-                        continue
-                    }
 
-                    updateStateAndNotification(
-                        mode = AssistantMode.STANDBY_WAKE_WORD,
-                        detail = "Offline standby • Say \"Thia\""
-                    )
-
-                    val triggered = pipeline.awaitWakeWord(
-                        settings = currentSettings,
-                        onAmplitude = { amp ->
-                            JarvisStateHolder.update { it.copy(audioAmplitude = amp * 0.45f) }
-                        },
-                        onEngineResolved = { label ->
-                            JarvisStateHolder.update { it.copy(activeWakeEngineLabel = label) }
+                        if (!isActive || isPaused) break
+                        if (!wakeOutcome.wakeDetected) {
+                            delay(100L)
+                            continue
                         }
-                    )
+
+                        if (wakeOutcome.usedSingleStream) {
+                            capturedInSingleStream = wakeOutcome.commandText
+                        } else if (currentSettings.speakWakeReply) {
+                            // Optional user-enabled spoken wake reply (OFF by default)
+                            val ack = app.conversationEngine.wakeAck(currentSettings.responseLanguage)
+                            JarvisStateHolder.update { it.copy(lastAssistantReply = ack) }
+                            app.ttsEngine.speakAndAwait(ack)
+                        }
+                    } else {
+                        // Manual tap on orb / notification: fire non-blocking chime and listen immediately
+                        playActivationChime()
+                    }
 
                     if (!isActive || isPaused) break
-                    if (!triggered) {
-                        delay(450L)
-                        continue
+
+                    // Execute immediately if single-stream already captured the command, otherwise capture now
+                    var continueConversation = if (capturedInSingleStream != null) {
+                        handleCapturedText(capturedInSingleStream)
+                    } else {
+                        captureAndExecuteOnce(currentSettings)
                     }
 
-                    // Natural conversational wake greeting ("Yes, I'm listening." / "Haan, boliye.")
-                    playActivationChime()
-                    val ack = app.conversationEngine.wakeAck(currentSettings.responseLanguage)
-                    JarvisStateHolder.update { it.copy(lastAssistantReply = ack) }
-                    app.ttsEngine.speakAndAwait(ack)
-                } else {
-                    playActivationChime()
-                }
-
-                if (!isActive || isPaused) break
-
-                var continueConversation = true
-                while (continueConversation && isActive && !isPaused) {
-                    continueConversation = captureAndExecuteOnce(currentSettings)
+                    while (continueConversation && isActive && !isPaused) {
+                        continueConversation = captureAndExecuteOnce(currentSettings)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Recovered from unexpected voice loop error", t)
+                    JarvisStateHolder.resetLiveAudio()
+                    updateStateAndNotification(
+                        mode = AssistantMode.STANDBY_WAKE_WORD,
+                        detail = "Recovered from audio hiccup • Say \"Thia\""
+                    )
+                    delay(250L)
                 }
             }
         }
     }
 
-    private suspend fun captureAndExecuteOnce(settings: com.example.data.prefs.JarvisSettings): Boolean {
-        JarvisStateHolder.update { it.copy(partialTranscript = "") }
+    private suspend fun captureAndExecuteOnce(settings: JarvisSettings): Boolean {
+        JarvisStateHolder.updatePartialTranscript("")
         updateStateAndNotification(
             mode = AssistantMode.LISTENING_COMMAND,
             detail = "Listening (${settings.speechLanguage.bcp47}) • Say \"nothing\" to cancel"
@@ -307,52 +360,53 @@ class JarvisForegroundService : Service() {
 
         val spokenText = pipeline.listenForCommand(
             settings = settings,
-            onAmplitude = { amp ->
-                JarvisStateHolder.update { it.copy(audioAmplitude = amp) }
-            },
-            onPartialTranscript = { partial ->
-                JarvisStateHolder.update { it.copy(partialTranscript = partial) }
-            },
+            onAmplitude = { amp -> JarvisStateHolder.updateAmplitude(amp) },
+            onPartialTranscript = { partial -> JarvisStateHolder.updatePartialTranscript(partial) },
             onEngineResolved = { label ->
                 JarvisStateHolder.update { it.copy(activeSpeechEngineLabel = label) }
             }
         )
 
+        return handleCapturedText(spokenText)
+    }
+
+    private suspend fun handleCapturedText(spokenText: String): Boolean {
         if (spokenText.isBlank()) {
+            JarvisStateHolder.resetLiveAudio()
             JarvisStateHolder.update {
-                it.copy(
-                    partialTranscript = "",
-                    statusDetail = "No speech detected. Returning to standby."
-                )
+                it.copy(statusDetail = "No speech detected. Returning to standby.")
             }
             return false
         }
-
         return executeTypedOrVoiceText(spokenText, speakReply = true)
     }
 
     private suspend fun executeTypedOrVoiceText(text: String, speakReply: Boolean): Boolean {
+        JarvisStateHolder.resetLiveAudio()
         JarvisStateHolder.update {
-            it.copy(
-                lastFinalTranscript = text,
-                partialTranscript = ""
-            )
+            it.copy(lastFinalTranscript = text)
         }
         updateStateAndNotification(
             mode = AssistantMode.PROCESSING,
             detail = "Processing: \"$text\""
         )
 
-        val result = app.commandExecutor.handleSpokenText(text)
+        val result = try {
+            app.commandExecutor.handleSpokenText(text)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "Command execution failed safely for \"$text\"", t)
+            com.example.system.ExecutionResult(
+                spokenResponse = "Sorry, something went wrong running that command."
+            )
+        }
 
         // Accidental wake-up dismissal ("nothing" / "kuch nahi"): immediately stop listening & return quietly to STANDBY
         if (result.silentDismiss) {
+            JarvisStateHolder.resetLiveAudio()
             JarvisStateHolder.update {
-                it.copy(
-                    lastAssistantReply = result.spokenResponse,
-                    partialTranscript = "",
-                    audioAmplitude = 0f
-                )
+                it.copy(lastAssistantReply = result.spokenResponse)
             }
             updateStateAndNotification(
                 mode = AssistantMode.STANDBY_WAKE_WORD,
@@ -366,23 +420,41 @@ class JarvisForegroundService : Service() {
         }
 
         if (speakReply) {
-            updateStateAndNotification(
-                mode = AssistantMode.SPEAKING,
-                detail = result.spokenResponse
-            )
-            app.ttsEngine.speakAndAwait(result.spokenResponse)
+            if (result.expectFollowUp) {
+                // Only wait for TTS when asking a disambiguation question ("Say one or two...")
+                updateStateAndNotification(
+                    mode = AssistantMode.SPEAKING,
+                    detail = result.spokenResponse
+                )
+                app.ttsEngine.speakAndAwait(result.spokenResponse)
+            } else {
+                // Non-blocking TTS: fire reply speech immediately without stalling the loop!
+                updateStateAndNotification(
+                    mode = AssistantMode.SPEAKING,
+                    detail = result.spokenResponse
+                )
+                app.ttsEngine.speakAsync(result.spokenResponse) {
+                    if (JarvisStateHolder.state.value.mode == AssistantMode.SPEAKING && !isPaused) {
+                        updateStateAndNotification(
+                            mode = AssistantMode.STANDBY_WAKE_WORD,
+                            detail = "Offline standby • Say \"Thia\""
+                        )
+                    }
+                }
+            }
         }
         return result.expectFollowUp
     }
 
+    /**
+     * Zero-blocking fire-and-forget activation chime using the pre-warmed [ToneGenerator].
+     */
     private fun playActivationChime() {
         runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 50)
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 95)
-            serviceScope.launch {
-                delay(180L)
-                tone.release()
+            val tone = chimeToneGenerator ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55).also {
+                chimeToneGenerator = it
             }
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 85)
         }
     }
 
@@ -391,12 +463,16 @@ class JarvisForegroundService : Service() {
             it.copy(
                 isServiceRunning = true,
                 mode = mode,
-                statusDetail = detail,
-                audioAmplitude = if (mode == AssistantMode.STANDBY_WAKE_WORD || mode == AssistantMode.LISTENING_COMMAND) it.audioAmplitude else 0f
+                statusDetail = detail
             )
         }
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, buildNotification(mode, detail))
+        if (mode != AssistantMode.STANDBY_WAKE_WORD && mode != AssistantMode.LISTENING_COMMAND) {
+            JarvisStateHolder.updateAmplitude(0f)
+        }
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildNotification(mode, detail))
+        }
     }
 
     private fun buildNotification(mode: AssistantMode, subtitle: String): Notification {
@@ -460,6 +536,7 @@ class JarvisForegroundService : Service() {
         listeningLoopJob?.cancel()
         pipeline.stopActiveCapture()
         app.ttsEngine.stopSpeaking()
+        JarvisStateHolder.resetLiveAudio()
         releaseCpuWakeLock()
         JarvisStateHolder.update {
             it.copy(
@@ -467,8 +544,6 @@ class JarvisForegroundService : Service() {
                 isMicActive = false,
                 isWakeWordArmed = false,
                 mode = AssistantMode.OFFLINE,
-                audioAmplitude = 0f,
-                partialTranscript = "",
                 statusDetail = "Microphone released. Thia is offline."
             )
         }
@@ -485,16 +560,19 @@ class JarvisForegroundService : Service() {
 
     override fun onDestroy() {
         listeningLoopJob?.cancel()
+        runCatching { chimeToneGenerator?.release() }
+        chimeToneGenerator = null
+        serviceScope.launch { pipeline.releaseAll() }
         pipeline.releaseModel()
         releaseCpuWakeLock()
         serviceScope.cancel()
+        JarvisStateHolder.resetLiveAudio()
         JarvisStateHolder.update {
             it.copy(
                 isServiceRunning = false,
                 isMicActive = false,
                 isWakeWordArmed = false,
-                mode = AssistantMode.OFFLINE,
-                audioAmplitude = 0f
+                mode = AssistantMode.OFFLINE
             )
         }
         super.onDestroy()

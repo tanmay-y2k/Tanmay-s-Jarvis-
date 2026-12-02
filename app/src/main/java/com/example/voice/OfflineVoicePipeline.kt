@@ -25,26 +25,32 @@ import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
 import kotlin.coroutines.coroutineContext
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * 100% offline-first audio & voice recognition pipeline for THIA.
+ * Result of a combined single-stream wake-word + command capture pass.
+ */
+data class WakeAndCommandResult(
+    val wakeDetected: Boolean,
+    val commandText: String = "",
+    val usedSingleStream: Boolean = false
+)
+
+/**
+ * 100% offline-first, low-latency audio & voice recognition pipeline for THIA.
  *
- * Performance & Hardware Safety:
- * - Guards all microphone access behind a single [micMutex] so two microphone instances
- *   can NEVER run simultaneously (preventing audio hardware lockups on entry-level phones).
- * - Immediately releases AudioRecord / PorcupineManager / SpeechRecognizer in `finally` blocks.
- * - Supports Battery-Saving Mode (larger frame buffers + throttled UI amplitude updates).
- *
- * Stage 1 — Wake Word ("THIA"):
- *   - Primary: Picovoice Porcupine using a genuinely trained custom `.ppn` model (`thia_en_android.ppn`)
- *     via `.setKeywordPath(ppnFile.absolutePath)` + configurable sensitivity.
- *   - Zero-Key Fallback: Vosk constrained phonetic grammar for "Thia" with RMS energy gate &
- *     false-activation cooldown so background noise rarely triggers accidentally.
- *
- * Stage 2 — Indian Accent & Hinglish Speech Recognition:
- *   - Supports embedded Vosk (`en-IN` / `hi-IN` / `en-US`) AND Android On-Device `SpeechRecognizer`
- *     (`EXTRA_PREFER_OFFLINE = true`, `en-IN` / `hi-IN`) with automatic seamless fallback!
+ * Low-Latency & Whisper-Friendly Upgrades:
+ * - Pre-creates and keeps warm BOTH Vosk recognizers ([warmWakeRecognizer] and [warmCommandRecognizer])
+ *   plus the pre-warmed [AndroidOfflineSpeechRecognizer], reusing them via `.reset()` between commands.
+ * - Keeps ONE continuous [AudioRecord] stream across wake detection -> command capture when Vosk is active
+ *   and spoken wake reply is disabled, eliminating the mic release/recreate gap so the first words after
+ *   "Thia" are never lost.
+ * - Uses Vosk partial results + [WakeWordMatcher] for instant reaction on "Thia" (including Indian English
+ *   variants & whispers) with a short 600 ms anti-double-trigger cooldown.
+ * - Applies fast, allocation-free Automatic Gain Normalization (AGC) before Vosk decoding and removes the
+ *   aggressive RMS energy gate so whispered and soft speech are detected reliably.
+ * - Ends command capture quickly after ~800 ms of post-speech silence.
  */
 class OfflineVoicePipeline(
     private val context: Context,
@@ -60,11 +66,21 @@ class OfflineVoicePipeline(
     @Volatile
     private var loadedModelPath: String? = null
 
+    // Pre-warmed Vosk recognizers reused via reset() to eliminate wake-to-command setup latency
+    @Volatile
+    private var warmWakeRecognizer: Recognizer? = null
+
+    @Volatile
+    private var warmCommandRecognizer: Recognizer? = null
+
     @Volatile
     private var activePorcupine: PorcupineManager? = null
 
     @Volatile
     private var lastWakeTimestampMs: Long = 0L
+
+    // Smooth AGC gain envelope preserved across consecutive frames
+    private var smoothedGain: Float = 1.0f
 
     fun hasRecordAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -76,64 +92,107 @@ class OfflineVoicePipeline(
     fun isAndroidOfflineSttAvailable(): Boolean = androidOfflineStt.isAvailable()
 
     /**
-     * Loads the offline Vosk model into native memory (only once per model path).
+     * Pre-warms Android's offline SpeechRecognizer so fallback capture has zero cold-start delay.
+     */
+    suspend fun warmUpEngines() {
+        runCatching { androidOfflineStt.warmUp() }
+    }
+
+    /**
+     * Loads the offline Vosk model into native memory and pre-creates both warm Recognizer instances
+     * (only once per model path).
      */
     suspend fun ensureVoskLoaded(preferredLanguage: SpeechLanguage): Boolean = withContext(Dispatchers.IO) {
         val modelDir: File = modelManager.ensureModelReady(preferredLanguage) ?: return@withContext false
-        if (voskModel != null && loadedModelPath == modelDir.absolutePath) {
+        if (voskModel != null && loadedModelPath == modelDir.absolutePath &&
+            warmWakeRecognizer != null && warmCommandRecognizer != null
+        ) {
             return@withContext true
         }
         releaseModel()
         return@withContext runCatching {
-            voskModel = Model(modelDir.absolutePath)
+            val loaded = Model(modelDir.absolutePath)
+            voskModel = loaded
             loadedModelPath = modelDir.absolutePath
-            Log.i(TAG, "Loaded offline Vosk model from ${modelDir.absolutePath}")
+            warmWakeRecognizer = Recognizer(loaded, SAMPLE_RATE.toFloat(), WakeWordMatcher.VOSK_WAKE_GRAMMAR)
+            warmCommandRecognizer = Recognizer(loaded, SAMPLE_RATE.toFloat())
+            Log.i(TAG, "Loaded & pre-warmed Vosk model + recognizers from ${modelDir.absolutePath}")
             true
         }.getOrElse { err ->
             Log.e(TAG, "Failed to load Vosk model", err)
+            releaseModel()
             false
         }
     }
 
     /**
-     * Blocks in lightweight standby until the custom wake word "Thia" is detected locally.
-     * Enforces a cooldown window to suppress accidental back-to-back triggers.
+     * Fast path: waits for "Thia" and — when Vosk is handling both wake and command with no spoken
+     * wake reply — keeps the SAME [AudioRecord] running without releasing or recreating it, handing
+     * buffered audio straight into the pre-warmed command recognizer with zero gap.
      */
-    suspend fun awaitWakeWord(
+    suspend fun awaitWakeAndCaptureCommand(
         settings: JarvisSettings,
+        onWakeDetected: () -> Unit,
         onAmplitude: (Float) -> Unit,
-        onEngineResolved: (String) -> Unit
-    ): Boolean {
-        if (!hasRecordAudioPermission()) return false
+        onPartialTranscript: (String) -> Unit,
+        onWakeEngineResolved: (String) -> Unit,
+        onSpeechEngineResolved: (String) -> Unit
+    ): WakeAndCommandResult {
+        if (!hasRecordAudioPermission()) return WakeAndCommandResult(wakeDetected = false)
 
         val ppnFile = wakeWordModelManager.ensureCustomPpnReady()
         val canUsePorcupineCustom = settings.wakeWordEngine == WakeWordEngineType.PORCUPINE_CUSTOM_THIA &&
             settings.porcupineAccessKey.isNotBlank() &&
             ppnFile != null
 
+        // If Porcupine custom .ppn is active, run Porcupine for wake word, then hand over immediately
         if (canUsePorcupineCustom && ppnFile != null) {
-            onEngineResolved("Porcupine Custom \"Thia\" (.ppn)")
+            onWakeEngineResolved("Porcupine Custom \"Thia\" (.ppn)")
             val porcupineResult = runCatching {
                 awaitPorcupineCustomWakeWord(
                     accessKey = settings.porcupineAccessKey,
                     ppnPath = ppnFile.absolutePath,
-                    sensitivity = settings.wakeSensitivity
+                    sensitivity = liveSensitivityOverride ?: settings.wakeSensitivity
                 )
             }
             if (porcupineResult.isSuccess) {
-                return porcupineResult.getOrDefault(false)
+                val triggered = porcupineResult.getOrDefault(false)
+                if (!triggered) return WakeAndCommandResult(wakeDetected = false)
+                onWakeDetected()
+                return WakeAndCommandResult(wakeDetected = true, usedSingleStream = false)
             } else {
                 Log.w(TAG, "Custom Porcupine .ppn failed, falling back to Vosk Thia grammar", porcupineResult.exceptionOrNull())
             }
         }
 
-        // Zero-key offline fallback via Vosk phonetic grammar for "Thia"
-        onEngineResolved("Vosk Offline Grammar (\"Thia\")")
-        return awaitVoskThiaGrammarWakeWord(
-            sensitivity = settings.wakeSensitivity,
+        // Check whether Vosk can handle BOTH wake word AND command capture on ONE continuous AudioRecord
+        val willUseVoskForCommand = when (settings.speechEngine) {
+            SpeechEngineType.VOSK_OFFLINE -> voskModel != null
+            SpeechEngineType.AUTO_OFFLINE -> voskModel != null
+            SpeechEngineType.ANDROID_OFFLINE -> false
+        }
+
+        onWakeEngineResolved("Vosk Instant Grammar (\"Thia\")")
+        if (willUseVoskForCommand && !settings.speakWakeReply && warmWakeRecognizer != null && warmCommandRecognizer != null) {
+            onSpeechEngineResolved("Vosk Offline (${settings.speechLanguage.bcp47})")
+            return awaitVoskContinuousWakeAndCommand(
+                defaultSensitivity = settings.wakeSensitivity,
+                batterySaverMode = settings.batterySaverMode,
+                onWakeDetected = onWakeDetected,
+                onAmplitude = onAmplitude,
+                onPartialTranscript = onPartialTranscript
+            )
+        }
+
+        // Standard wake-only path (e.g., user chose Android Offline STT or enabled spoken wake reply)
+        val woke = awaitVoskThiaGrammarWakeWord(
+            defaultSensitivity = settings.wakeSensitivity,
             batterySaverMode = settings.batterySaverMode,
             onAmplitude = onAmplitude
         )
+        if (!woke) return WakeAndCommandResult(wakeDetected = false)
+        onWakeDetected()
+        return WakeAndCommandResult(wakeDetected = true, usedSingleStream = false)
     }
 
     /**
@@ -173,83 +232,171 @@ class OfflineVoicePipeline(
     }
 
     /**
-     * Zero-key offline wake word detection using Vosk constrained grammar tuned for "Thia"
-     * with RMS energy gating (based on sensitivity) to minimize false activations in noisy rooms.
+     * Single continuous AudioRecord stream: listens for "Thia" with whisper-ready AGC on partial results,
+     * then transitions IMMEDIATELY (0 ms mic gap) into command capture using the pre-warmed command recognizer.
      */
-    private suspend fun awaitVoskThiaGrammarWakeWord(
-        sensitivity: Float,
+    private suspend fun awaitVoskContinuousWakeAndCommand(
+        defaultSensitivity: Float,
         batterySaverMode: Boolean,
-        onAmplitude: (Float) -> Unit
-    ): Boolean = micMutex.withLock {
+        onWakeDetected: () -> Unit,
+        onAmplitude: (Float) -> Unit,
+        onPartialTranscript: (String) -> Unit
+    ): WakeAndCommandResult = micMutex.withLock {
         withContext(Dispatchers.IO) {
-            val model = voskModel ?: return@withContext false
-            // Phonetic variants common in Indian English / English Vosk acoustic models for "Thia"
-            val grammar = """["thia", "thea", "tia", "theya", "hey thia", "ok thia", "hello thia", "[unk]"]"""
-            val recognizer = Recognizer(model, SAMPLE_RATE.toFloat(), grammar)
-            val frameSamples = if (batterySaverMode) BATTERY_SAVER_FRAME_SAMPLES else STANDARD_FRAME_SAMPLES
-            val audioRecord = createAudioRecord(frameSamples) ?: run {
-                recognizer.close()
-                return@withContext false
-            }
+            val wakeRec = warmWakeRecognizer ?: return@withContext WakeAndCommandResult(false)
+            val cmdRec = warmCommandRecognizer ?: return@withContext WakeAndCommandResult(false)
+            val frameSamples = if (batterySaverMode) BATTERY_SAVER_FRAME_SAMPLES else LOW_LATENCY_FRAME_SAMPLES
+            val audioRecord = createAudioRecord(frameSamples) ?: return@withContext WakeAndCommandResult(false)
 
-            // Higher sensitivity = lower RMS energy gate; lower sensitivity = stricter gate against background noise
-            val rmsGate = (0.20f - (sensitivity * 0.14f)).coerceIn(0.04f, 0.18f)
-            val buffer = ShortArray(frameSamples)
-            var frameTick = 0
+            val rawBuffer = ShortArray(frameSamples)
+            val gainBuffer = ShortArray(frameSamples)
+
+            // Reset warm recognizers in-place (instant, zero native reallocation)
+            runCatching { wakeRec.reset() }
+            runCatching { cmdRec.reset() }
+            smoothedGain = 1.0f
 
             try {
                 JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
                 audioRecord.startRecording()
+
+                // ==================== PHASE 1: INSTANT WAKE WORD ("THIA") ====================
+                var woke = false
                 while (coroutineContext.isActive) {
-                    val read = audioRecord.read(buffer, 0, buffer.size)
+                    val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
                     if (read <= 0) continue
 
-                    val rms = computeNormalizedRms(buffer, read)
-                    frameTick++
-                    // Throttle UI amplitude emissions in battery-saver mode to save GPU/Compose cycles
-                    if (!batterySaverMode || frameTick % 3 == 0) {
-                        onAmplitude(rms)
-                    }
+                    val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
+                    val rawRms = computeRawRms(rawBuffer, read)
+                    val uiAmp = rawRmsToUiAmplitude(rawRms)
+                    onAmplitude(uiAmp * 0.45f)
 
-                    // Skip decoding silence/distant low-energy murmur to save CPU & avoid false triggers
-                    if (rms < rmsGate * 0.6f) continue
+                    // Only skip near-digital-zero silence at low sensitivity; whispers always pass through!
+                    val noiseFloor = noiseFloorForSensitivity(sensitivity)
+                    if (rawRms < noiseFloor) continue
 
-                    val isFinal = recognizer.acceptWaveForm(buffer, read)
+                    // Amplify soft/whispered audio cleanly before feeding Vosk
+                    applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
+
+                    val isFinal = wakeRec.acceptWaveForm(gainBuffer, read)
                     val text = if (isFinal) {
-                        extractJsonField(recognizer.result, "text")
+                        extractJsonField(wakeRec.result, "text")
                     } else {
-                        extractJsonField(recognizer.partialResult, "partial")
+                        extractJsonField(wakeRec.partialResult, "partial")
                     }
 
-                    if (matchesThiaWakeToken(text) && rms >= rmsGate * 0.8f) {
+                    if (WakeWordMatcher.matches(text, sensitivity)) {
                         val now = System.currentTimeMillis()
                         if (now - lastWakeTimestampMs > WAKE_COOLDOWN_MS) {
                             lastWakeTimestampMs = now
-                            Log.i(TAG, "Offline Vosk wake word \"Thia\" triggered: \"$text\"")
-                            return@withContext true
+                            Log.i(TAG, "Instant wake word \"Thia\" triggered (partial/final=\"$text\", rawRms=${rawRms.toInt()})")
+                            runCatching { wakeRec.reset() }
+                            woke = true
+                            break
                         }
                     }
                 }
-                false
+
+                if (!woke || !coroutineContext.isActive) {
+                    return@withContext WakeAndCommandResult(wakeDetected = false)
+                }
+
+                // Fire non-blocking chime & switch HUD to LISTENING immediately while AudioRecord stays hot!
+                onWakeDetected()
+
+                // ==================== PHASE 2: ZERO-GAP COMMAND CAPTURE ====================
+                val spoken = captureCommandFromLiveStream(
+                    audioRecord = audioRecord,
+                    cmdRec = cmdRec,
+                    rawBuffer = rawBuffer,
+                    gainBuffer = gainBuffer,
+                    defaultSensitivity = defaultSensitivity,
+                    onAmplitude = onAmplitude,
+                    onPartialTranscript = onPartialTranscript
+                )
+
+                WakeAndCommandResult(
+                    wakeDetected = true,
+                    commandText = spoken,
+                    usedSingleStream = true
+                )
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
                 runCatching { audioRecord.stop() }
                 runCatching { audioRecord.release() }
-                runCatching { recognizer.close() }
                 onAmplitude(0f)
                 JarvisStateHolder.update { it.copy(isMicActive = false) }
             }
         }
     }
 
-    private fun matchesThiaWakeToken(text: String): Boolean {
-        if (text.isBlank()) return false
-        val tokens = text.lowercase().trim().split(Regex("\\s+"))
-        return tokens.any { it in THIA_WAKE_VARIANTS }
+    /**
+     * Wake-only Vosk grammar loop (used when user enabled spoken wake reply or selected Android Offline STT).
+     */
+    private suspend fun awaitVoskThiaGrammarWakeWord(
+        defaultSensitivity: Float,
+        batterySaverMode: Boolean,
+        onAmplitude: (Float) -> Unit
+    ): Boolean = micMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val wakeRec = warmWakeRecognizer ?: return@withContext false
+            val frameSamples = if (batterySaverMode) BATTERY_SAVER_FRAME_SAMPLES else LOW_LATENCY_FRAME_SAMPLES
+            val audioRecord = createAudioRecord(frameSamples) ?: return@withContext false
+
+            val rawBuffer = ShortArray(frameSamples)
+            val gainBuffer = ShortArray(frameSamples)
+            runCatching { wakeRec.reset() }
+            smoothedGain = 1.0f
+
+            try {
+                JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
+                audioRecord.startRecording()
+                while (coroutineContext.isActive) {
+                    val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
+                    if (read <= 0) continue
+
+                    val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
+                    val rawRms = computeRawRms(rawBuffer, read)
+                    onAmplitude(rawRmsToUiAmplitude(rawRms) * 0.45f)
+
+                    val noiseFloor = noiseFloorForSensitivity(sensitivity)
+                    if (rawRms < noiseFloor) continue
+
+                    applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
+
+                    val isFinal = wakeRec.acceptWaveForm(gainBuffer, read)
+                    val text = if (isFinal) {
+                        extractJsonField(wakeRec.result, "text")
+                    } else {
+                        extractJsonField(wakeRec.partialResult, "partial")
+                    }
+
+                    if (WakeWordMatcher.matches(text, sensitivity)) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastWakeTimestampMs > WAKE_COOLDOWN_MS) {
+                            lastWakeTimestampMs = now
+                            Log.i(TAG, "Offline Vosk wake word \"Thia\" triggered: \"$text\"")
+                            runCatching { wakeRec.reset() }
+                            return@withContext true
+                        }
+                    }
+                }
+                false
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                runCatching { audioRecord.stop() }
+                runCatching { audioRecord.release() }
+                onAmplitude(0f)
+                JarvisStateHolder.update { it.copy(isMicActive = false) }
+            }
+        }
     }
 
     /**
      * Captures a spoken command offline using the user's preferred speech engine & Indian language profile,
-     * with automatic fallback between Vosk and Android On-Device SpeechRecognizer.
+     * with automatic fallback between pre-warmed Vosk and pre-warmed Android On-Device SpeechRecognizer.
      */
     suspend fun listenForCommand(
         settings: JarvisSettings,
@@ -262,12 +409,13 @@ class OfflineVoicePipeline(
         val useVoskFirst = when (settings.speechEngine) {
             SpeechEngineType.VOSK_OFFLINE -> true
             SpeechEngineType.ANDROID_OFFLINE -> false
-            SpeechEngineType.AUTO_OFFLINE -> voskModel != null
+            SpeechEngineType.AUTO_OFFLINE -> warmCommandRecognizer != null
         }
 
-        return if (useVoskFirst && voskModel != null) {
+        return if (useVoskFirst && warmCommandRecognizer != null) {
             onEngineResolved("Vosk Offline (${settings.speechLanguage.bcp47})")
-            listenWithVosk(
+            listenWithWarmVosk(
+                defaultSensitivity = settings.wakeSensitivity,
                 batterySaverMode = settings.batterySaverMode,
                 onAmplitude = onAmplitude,
                 onPartialTranscript = onPartialTranscript
@@ -286,9 +434,10 @@ class OfflineVoicePipeline(
                     JarvisStateHolder.update { it.copy(isMicActive = false) }
                 }
             }
-        } else if (voskModel != null) {
+        } else if (warmCommandRecognizer != null) {
             onEngineResolved("Vosk Offline Fallback")
-            listenWithVosk(
+            listenWithWarmVosk(
+                defaultSensitivity = settings.wakeSensitivity,
                 batterySaverMode = settings.batterySaverMode,
                 onAmplitude = onAmplitude,
                 onPartialTranscript = onPartialTranscript
@@ -298,92 +447,130 @@ class OfflineVoicePipeline(
         }
     }
 
-    private suspend fun listenWithVosk(
+    private suspend fun listenWithWarmVosk(
+        defaultSensitivity: Float,
         batterySaverMode: Boolean,
-        maxDurationMs: Long = 8_500L,
-        silenceEndMs: Long = 1_550L,
         onAmplitude: (Float) -> Unit,
         onPartialTranscript: (String) -> Unit
     ): String = micMutex.withLock {
         withContext(Dispatchers.IO) {
-            val model = voskModel ?: return@withContext ""
-            val recognizer = Recognizer(model, SAMPLE_RATE.toFloat())
-            val frameSamples = if (batterySaverMode) BATTERY_SAVER_FRAME_SAMPLES else STANDARD_FRAME_SAMPLES
-            val audioRecord = createAudioRecord(frameSamples) ?: run {
-                recognizer.close()
-                return@withContext ""
-            }
+            val cmdRec = warmCommandRecognizer ?: return@withContext ""
+            val frameSamples = if (batterySaverMode) BATTERY_SAVER_FRAME_SAMPLES else LOW_LATENCY_FRAME_SAMPLES
+            val audioRecord = createAudioRecord(frameSamples) ?: return@withContext ""
 
-            val buffer = ShortArray(frameSamples)
-            val startTime = System.currentTimeMillis()
-            var lastSpeechChangeTime = startTime
-            var sawAnySpeech = false
-            var lastPartial = ""
-            val accumulatedFinals = StringBuilder()
+            val rawBuffer = ShortArray(frameSamples)
+            val gainBuffer = ShortArray(frameSamples)
+            runCatching { cmdRec.reset() }
+            smoothedGain = 1.0f
 
             try {
                 JarvisStateHolder.update { it.copy(isMicActive = true) }
                 audioRecord.startRecording()
-                while (coroutineContext.isActive) {
-                    val now = System.currentTimeMillis()
-                    if (now - startTime >= maxDurationMs) break
-
-                    val read = audioRecord.read(buffer, 0, buffer.size)
-                    if (read <= 0) continue
-
-                    val rms = computeNormalizedRms(buffer, read)
-                    onAmplitude(rms)
-                    if (rms > 0.08f) {
-                        lastSpeechChangeTime = now
-                    }
-
-                    if (recognizer.acceptWaveForm(buffer, read)) {
-                        val finalized = extractJsonField(recognizer.result, "text")
-                        if (finalized.isNotBlank()) {
-                            if (accumulatedFinals.isNotEmpty()) accumulatedFinals.append(' ')
-                            accumulatedFinals.append(finalized)
-                            sawAnySpeech = true
-                            lastSpeechChangeTime = now
-                            onPartialTranscript(accumulatedFinals.toString())
-                            break
-                        }
-                    } else {
-                        val partial = extractJsonField(recognizer.partialResult, "partial")
-                        if (partial.isNotBlank() && partial != lastPartial) {
-                            lastPartial = partial
-                            sawAnySpeech = true
-                            lastSpeechChangeTime = now
-                            val combined = if (accumulatedFinals.isEmpty()) partial else "$accumulatedFinals $partial"
-                            onPartialTranscript(combined)
-
-                            // Fast-path accidental wake dismissal: if user clearly says "nothing" / "kuch nahi", stop immediately!
-                            if (partial.trim().equals("nothing", ignoreCase = true) ||
-                                partial.trim().equals("kuch nahi", ignoreCase = true)
-                            ) {
-                                break
-                            }
-                        }
-                    }
-
-                    if (sawAnySpeech && (now - lastSpeechChangeTime) >= silenceEndMs) {
-                        break
-                    }
-                }
-
-                val tail = extractJsonField(recognizer.finalResult, "text")
-                if (tail.isNotBlank()) {
-                    if (accumulatedFinals.isNotEmpty()) accumulatedFinals.append(' ')
-                    accumulatedFinals.append(tail)
-                }
-                accumulatedFinals.toString().ifBlank { lastPartial }.trim()
+                captureCommandFromLiveStream(
+                    audioRecord = audioRecord,
+                    cmdRec = cmdRec,
+                    rawBuffer = rawBuffer,
+                    gainBuffer = gainBuffer,
+                    defaultSensitivity = defaultSensitivity,
+                    onAmplitude = onAmplitude,
+                    onPartialTranscript = onPartialTranscript
+                )
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
                 runCatching { audioRecord.stop() }
                 runCatching { audioRecord.release() }
-                runCatching { recognizer.close() }
                 onAmplitude(0f)
                 JarvisStateHolder.update { it.copy(isMicActive = false) }
             }
         }
+    }
+
+    /**
+     * Shared low-latency command capture loop that reads from an already-active [AudioRecord],
+     * applies whisper-friendly AGC, and terminates rapidly after ~800 ms of silence.
+     */
+    private suspend fun captureCommandFromLiveStream(
+        audioRecord: AudioRecord,
+        cmdRec: Recognizer,
+        rawBuffer: ShortArray,
+        gainBuffer: ShortArray,
+        defaultSensitivity: Float,
+        onAmplitude: (Float) -> Unit,
+        onPartialTranscript: (String) -> Unit,
+        maxDurationMs: Long = COMMAND_MAX_DURATION_MS,
+        noSpeechTimeoutMs: Long = COMMAND_NO_SPEECH_TIMEOUT_MS,
+        silenceEndMs: Long = COMMAND_SILENCE_END_MS
+    ): String {
+        val startTime = System.currentTimeMillis()
+        var lastSpeechActivityTime = startTime
+        var sawAnySpeech = false
+        var lastPartial = ""
+        val accumulatedFinals = StringBuilder()
+
+        while (coroutineContext.isActive) {
+            val now = System.currentTimeMillis()
+            if (now - startTime >= maxDurationMs) break
+            if (!sawAnySpeech && (now - startTime) >= noSpeechTimeoutMs) break
+
+            val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
+            if (read <= 0) continue
+
+            val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
+            val rawRms = computeRawRms(rawBuffer, read)
+            val uiAmp = rawRmsToUiAmplitude(rawRms)
+            onAmplitude(uiAmp)
+
+            // Apply AGC so whispered commands are transcribed accurately too
+            applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
+
+            if (rawRms > VOICE_ACTIVITY_RMS_THRESHOLD) {
+                lastSpeechActivityTime = now
+            }
+
+            if (cmdRec.acceptWaveForm(gainBuffer, read)) {
+                val finalized = extractJsonField(cmdRec.result, "text")
+                if (finalized.isNotBlank()) {
+                    if (accumulatedFinals.isNotEmpty()) accumulatedFinals.append(' ')
+                    accumulatedFinals.append(finalized)
+                    sawAnySpeech = true
+                    lastSpeechActivityTime = now
+                    onPartialTranscript(accumulatedFinals.toString())
+                    break
+                }
+            } else {
+                val partial = extractJsonField(cmdRec.partialResult, "partial")
+                if (partial.isNotBlank() && partial != lastPartial) {
+                    lastPartial = partial
+                    sawAnySpeech = true
+                    lastSpeechActivityTime = now
+                    val combined = if (accumulatedFinals.isEmpty()) partial else "$accumulatedFinals $partial"
+                    onPartialTranscript(combined)
+
+                    // Instant accidental wake dismissal ("nothing" / "kuch nahi" / "never mind")
+                    val trimmedLower = partial.trim().lowercase()
+                    if (trimmedLower == "nothing" ||
+                        trimmedLower == "kuch nahi" ||
+                        trimmedLower == "never mind" ||
+                        trimmedLower == "nevermind"
+                    ) {
+                        break
+                    }
+                }
+            }
+
+            if (sawAnySpeech && (now - lastSpeechActivityTime) >= silenceEndMs) {
+                break
+            }
+        }
+
+        val tail = extractJsonField(cmdRec.finalResult, "text")
+        if (tail.isNotBlank()) {
+            if (accumulatedFinals.isNotEmpty()) accumulatedFinals.append(' ')
+            accumulatedFinals.append(tail)
+        }
+        runCatching { cmdRec.reset() }
+        return accumulatedFinals.toString().ifBlank { lastPartial }.trim()
     }
 
     fun stopActiveCapture() {
@@ -391,11 +578,21 @@ class OfflineVoicePipeline(
         runCatching { activePorcupine?.delete() }
         activePorcupine = null
         JarvisStateHolder.update { it.copy(isMicActive = false, isWakeWordArmed = false) }
+        JarvisStateHolder.updateAmplitude(0f)
+    }
+
+    suspend fun releaseAll() {
+        releaseModel()
+        runCatching { androidOfflineStt.release() }
     }
 
     fun releaseModel() {
         stopActiveCapture()
+        runCatching { warmWakeRecognizer?.close() }
+        runCatching { warmCommandRecognizer?.close() }
         runCatching { voskModel?.close() }
+        warmWakeRecognizer = null
+        warmCommandRecognizer = null
         voskModel = null
         loadedModelPath = null
     }
@@ -429,15 +626,72 @@ class OfflineVoicePipeline(
         }
     }
 
-    private fun computeNormalizedRms(samples: ShortArray, count: Int): Float {
+    /**
+     * Computes raw PCM16 RMS in 0..32768 range (zero allocations).
+     */
+    private fun computeRawRms(samples: ShortArray, count: Int): Float {
         if (count <= 0) return 0f
         var sumSq = 0.0
         for (i in 0 until count) {
             val s = samples[i].toDouble()
             sumSq += s * s
         }
-        val rms = sqrt(sumSq / count)
-        return ((rms - 120.0) / 5500.0).toFloat().coerceIn(0f, 1f)
+        return sqrt(sumSq / count).toFloat()
+    }
+
+    /**
+     * Maps raw PCM16 RMS into a responsive 0f..1f UI amplitude (sensitive to whispers too).
+     */
+    private fun rawRmsToUiAmplitude(rawRms: Float): Float {
+        return ((rawRms - 45f) / 3800f).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Ultra-low silence floor so whispered audio is NEVER discarded before reaching Vosk.
+     * At high sensitivity (>= 0.80), noise floor drops to 0f (every frame decoded).
+     */
+    private fun noiseFloorForSensitivity(sensitivity: Float): Float {
+        return when {
+            sensitivity >= 0.80f -> 0f
+            sensitivity >= 0.55f -> 18f
+            sensitivity >= 0.35f -> 45f
+            else -> 95f
+        }
+    }
+
+    /**
+     * Fast, allocation-free Automatic Gain Normalization (AGC) that smoothly boosts whispered
+     * and soft-spoken PCM frames toward a clean speech RMS target (~4200) while preventing clipping.
+     */
+    private fun applyAutoGainNormalization(
+        input: ShortArray,
+        output: ShortArray,
+        count: Int,
+        rawRms: Float,
+        sensitivity: Float
+    ) {
+        // Max whisper gain scales smoothly with the Wake Sensitivity slider (3.5x .. 10.0x)
+        val maxGain = 3.5f + (sensitivity * 6.8f)
+        val targetGain = if (rawRms in 15f..AGC_TARGET_RMS) {
+            (AGC_TARGET_RMS / rawRms).coerceIn(1.0f, maxGain)
+        } else {
+            1.0f
+        }
+
+        // Fast attack on whispers, smooth release so ambient floor doesn't pump
+        val alpha = if (targetGain > smoothedGain) 0.35f else 0.15f
+        smoothedGain += (targetGain - smoothedGain) * alpha
+        val gain = smoothedGain.coerceIn(1.0f, maxGain)
+
+        if (gain <= 1.05f) {
+            System.arraycopy(input, 0, output, 0, count)
+            return
+        }
+
+        for (i in 0 until count) {
+            val boosted = (input[i] * gain).roundToInt()
+            output[i] = boosted.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
     }
 
     private fun extractJsonField(jsonString: String?, key: String): String {
@@ -450,9 +704,23 @@ class OfflineVoicePipeline(
     companion object {
         private const val TAG = "OfflineVoicePipeline"
         private const val SAMPLE_RATE = 16_000
-        private const val STANDARD_FRAME_SAMPLES = 2048
-        private const val BATTERY_SAVER_FRAME_SAMPLES = 4096
-        private const val WAKE_COOLDOWN_MS = 1_800L
-        private val THIA_WAKE_VARIANTS = setOf("thia", "thea", "tia", "theya")
+        private const val LOW_LATENCY_FRAME_SAMPLES = 1024 // 64 ms frames for instant partial wake reaction
+        private const val BATTERY_SAVER_FRAME_SAMPLES = 2048 // 128 ms frames in battery-saver mode
+        private const val WAKE_COOLDOWN_MS = 600L // Short anti-double-trigger guard
+        private const val COMMAND_MAX_DURATION_MS = 7_500L
+        private const val COMMAND_NO_SPEECH_TIMEOUT_MS = 3_600L
+        private const val COMMAND_SILENCE_END_MS = 800L // Snappy 700-900 ms end-of-speech cutoff
+        private const val VOICE_ACTIVITY_RMS_THRESHOLD = 140f // Sensitive enough for quiet speech
+        private const val AGC_TARGET_RMS = 4200f
+
+        @Volatile
+        private var liveSensitivityOverride: Float? = null
+
+        /**
+         * Updates wake sensitivity immediately without restarting the foreground service.
+         */
+        fun setLiveSensitivity(value: Float) {
+            liveSensitivityOverride = value.coerceIn(0.15f, 0.95f)
+        }
     }
 }

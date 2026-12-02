@@ -1,6 +1,7 @@
 package com.example.data.prefs
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -20,7 +21,7 @@ private val Context.jarvisDataStore: DataStore<Preferences> by preferencesDataSt
  * - PORCUPINE_CUSTOM_THIA: Uses a genuinely trained custom Porcupine `.ppn` file for "Thia"
  *   (bundled in `assets/wakeword/thia_en_android.ppn` or imported on-device in Settings).
  * - VOSK_GRAMMAR_THIA: Zero-key offline fallback using a Vosk constrained phonetic grammar
- *   tuned for "Thia" with energy-gate and cooldown false-positive suppression.
+ *   tuned for "Thia" with automatic gain normalization for soft/whispered voices.
  */
 enum class WakeWordEngineType(val label: String) {
     PORCUPINE_CUSTOM_THIA("Porcupine Custom \"Thia\" (.ppn Model)"),
@@ -54,16 +55,18 @@ enum class ResponseLanguage(val label: String) {
     HINDI_HINGLISH("Hinglish / Hindi")
 }
 
+@Immutable
 data class JarvisSettings(
     val onboardingCompleted: Boolean = false,
     val autoStartOnBoot: Boolean = true,
     val wakeWordEnabled: Boolean = true,
+    val speakWakeReply: Boolean = false,
     val wakeWordEngine: WakeWordEngineType = WakeWordEngineType.VOSK_GRAMMAR_THIA,
     val speechEngine: SpeechEngineType = SpeechEngineType.AUTO_OFFLINE,
     val speechLanguage: SpeechLanguage = SpeechLanguage.ENGLISH_IN,
     val responseLanguage: ResponseLanguage = ResponseLanguage.AUTO_MATCH,
     val porcupineAccessKey: String = "",
-    val wakeSensitivity: Float = 0.58f,
+    val wakeSensitivity: Float = 0.78f,
     val speechRate: Float = 1.0f,
     val ttsPitch: Float = 0.96f,
     val selectedTtsVoiceName: String = "",
@@ -80,6 +83,7 @@ class JarvisPreferences(private val context: Context) {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val AUTO_START_ON_BOOT = booleanPreferencesKey("auto_start_on_boot")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
+        val SPEAK_WAKE_REPLY = booleanPreferencesKey("speak_wake_reply")
         val WAKE_WORD_ENGINE = stringPreferencesKey("wake_word_engine")
         val SPEECH_ENGINE = stringPreferencesKey("speech_engine")
         val SPEECH_LANGUAGE = stringPreferencesKey("speech_language")
@@ -121,12 +125,13 @@ class JarvisPreferences(private val context: Context) {
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: true,
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
+            speakWakeReply = prefs[Keys.SPEAK_WAKE_REPLY] ?: false,
             wakeWordEngine = engine,
             speechEngine = speechEngine,
             speechLanguage = speechLanguage,
             responseLanguage = responseLanguage,
             porcupineAccessKey = effectiveKey,
-            wakeSensitivity = prefs[Keys.WAKE_SENSITIVITY] ?: 0.58f,
+            wakeSensitivity = prefs[Keys.WAKE_SENSITIVITY] ?: 0.78f,
             speechRate = prefs[Keys.SPEECH_RATE] ?: 1.0f,
             ttsPitch = prefs[Keys.TTS_PITCH] ?: 0.96f,
             selectedTtsVoiceName = prefs[Keys.SELECTED_TTS_VOICE].orEmpty(),
@@ -147,6 +152,10 @@ class JarvisPreferences(private val context: Context) {
 
     suspend fun setWakeWordEnabled(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.WAKE_WORD_ENABLED] = enabled }
+    }
+
+    suspend fun setSpeakWakeReply(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.SPEAK_WAKE_REPLY] = enabled }
     }
 
     suspend fun setWakeWordEngine(engine: WakeWordEngineType) {

@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.db.CommandLogEntity
 import com.example.music.PlaybackUiState
 import com.example.ui.components.AudioWaveformBar
@@ -86,18 +88,21 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VoidObsidian
 import com.example.voice.AssistantMode
 import com.example.voice.AssistantRuntimeState
+import com.example.voice.LiveAudioTelemetry
+import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Upgraded Iron Man-inspired THIA futuristic HUD screen featuring:
- * - Explicit 3-State Assistant Indicator (STANDBY | LISTENING | PROCESSING)
- * - Hardware Telemetry Strip (Wake Word status, Mic Privacy status, Battery %, Offline/Online badge)
- * - Circular listening orb + live audio waveform
- * - Transcript + Natural bilingual response HUD card + "nothing" cancel tip
- * - Quick Indian English & Hinglish voice command tester & Command History
+ * Smooth, jank-free THIA futuristic HUD screen.
+ *
+ * Recomposition isolation:
+ * - High-frequency live audio amplitude & partial transcript updates are collected ONLY inside
+ *   [OrbAndWaveformSection] and [LiveTranscriptLine], so audio frames NEVER recompose the header,
+ *   telemetry strip, buttons, mini-player, chips, input field, or command history.
  */
 @Composable
 fun JarvisCoreScreen(
     assistantState: AssistantRuntimeState,
+    liveAudioFlow: StateFlow<LiveAudioTelemetry>,
     batterySaverMode: Boolean,
     wakeWordEnabled: Boolean,
     playbackState: PlaybackUiState,
@@ -127,10 +132,18 @@ fun JarvisCoreScreen(
         )
     }
 
+    val backgroundBrush = remember {
+        Brush.verticalGradient(listOf(VoidObsidian, DeepSpace, VoidObsidian))
+    }
+
+    val displayedLogs by remember(recentLogs) {
+        derivedStateOf { recentLogs.take(10) }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(VoidObsidian, DeepSpace, VoidObsidian)))
+            .background(backgroundBrush)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -156,7 +169,6 @@ fun JarvisCoreScreen(
                 )
             }
 
-            // Offline / Online Connectivity Badge (processing always stays local-first)
             Surface(
                 color = PulseEmerald.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, PulseEmerald.copy(alpha = 0.45f)),
@@ -261,22 +273,12 @@ fun JarvisCoreScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // ==================== 4. CIRCULAR LISTENING ORB + AUDIO WAVEFORM ====================
-        JarvisOrbCanvas(
+        // ==================== 4. ISOLATED ORB + WAVEFORM (ONLY THIS RECOMPOSES ON AUDIO FRAMES) ====================
+        OrbAndWaveformSection(
             mode = assistantState.mode,
-            amplitude = assistantState.audioAmplitude,
+            liveAudioFlow = liveAudioFlow,
             batterySaverMode = batterySaverMode,
-            onClick = onTapOrb,
-            size = 224.dp
-        )
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        AudioWaveformBar(
-            mode = assistantState.mode,
-            amplitude = assistantState.audioAmplitude,
-            batterySaverMode = batterySaverMode,
-            modifier = Modifier.padding(horizontal = 24.dp)
+            onTapOrb = onTapOrb
         )
 
         Text(
@@ -304,12 +306,6 @@ fun JarvisCoreScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                val transcriptLine = when {
-                    assistantState.partialTranscript.isNotBlank() -> "\"${assistantState.partialTranscript}...\""
-                    assistantState.lastFinalTranscript.isNotBlank() -> "\"${assistantState.lastFinalTranscript}\""
-                    else -> "Say \"Thia\" • Say \"nothing\" to stop accidental wake-ups"
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -326,11 +322,11 @@ fun JarvisCoreScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = transcriptLine,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (assistantState.partialTranscript.isNotBlank()) ArcCyan else TextPrimary,
-                    modifier = Modifier.testTag("transcript_line")
+
+                // Isolated leaf composable so partial transcript updates never recompose the outer card
+                LiveTranscriptLine(
+                    lastFinalTranscript = assistantState.lastFinalTranscript,
+                    liveAudioFlow = liveAudioFlow
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -505,7 +501,7 @@ fun JarvisCoreScreen(
             contentPadding = PaddingValues(horizontal = 2.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(quickCommands) { cmd ->
+            items(quickCommands, key = { it }) { cmd ->
                 AssistChip(
                     onClick = { onExecuteTextCommand(cmd) },
                     label = { Text(cmd, style = MaterialTheme.typography.bodyMedium) },
@@ -567,14 +563,14 @@ fun JarvisCoreScreen(
                 .testTag("command_text_input")
         )
 
-        AnimatedVisibility(visible = showHistory && recentLogs.isNotEmpty()) {
+        AnimatedVisibility(visible = showHistory && displayedLogs.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                recentLogs.take(10).forEach { log ->
+                displayedLogs.forEach { log ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = PanelSurface),
                         border = BorderStroke(1.dp, HairlineBorder),
@@ -611,6 +607,58 @@ fun JarvisCoreScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
     }
+}
+
+/**
+ * Isolated leaf composable collecting 15 FPS microphone amplitude for the orb and waveform only.
+ */
+@Composable
+private fun OrbAndWaveformSection(
+    mode: AssistantMode,
+    liveAudioFlow: StateFlow<LiveAudioTelemetry>,
+    batterySaverMode: Boolean,
+    onTapOrb: () -> Unit
+) {
+    val liveAudio by liveAudioFlow.collectAsStateWithLifecycle()
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        JarvisOrbCanvas(
+            mode = mode,
+            amplitude = liveAudio.audioAmplitude,
+            batterySaverMode = batterySaverMode,
+            onClick = onTapOrb,
+            size = 224.dp
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        AudioWaveformBar(
+            mode = mode,
+            amplitude = liveAudio.audioAmplitude,
+            batterySaverMode = batterySaverMode,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+    }
+}
+
+/**
+ * Isolated leaf composable collecting 15 FPS partial transcripts so only this Text recomposes.
+ */
+@Composable
+private fun LiveTranscriptLine(
+    lastFinalTranscript: String,
+    liveAudioFlow: StateFlow<LiveAudioTelemetry>
+) {
+    val liveAudio by liveAudioFlow.collectAsStateWithLifecycle()
+    val partial = liveAudio.partialTranscript
+    val transcriptLine = when {
+        partial.isNotBlank() -> "\"$partial...\""
+        lastFinalTranscript.isNotBlank() -> "\"$lastFinalTranscript\""
+        else -> "Say \"Thia\" • Say \"nothing\" to stop accidental wake-ups"
+    }
+    Text(
+        text = transcriptLine,
+        style = MaterialTheme.typography.titleMedium,
+        color = if (partial.isNotBlank()) ArcCyan else TextPrimary,
+        modifier = Modifier.testTag("transcript_line")
+    )
 }
 
 @Composable
