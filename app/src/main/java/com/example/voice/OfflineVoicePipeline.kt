@@ -40,17 +40,13 @@ data class WakeAndCommandResult(
 /**
  * 100% offline-first, low-latency audio & voice recognition pipeline for THIA.
  *
- * Low-Latency & Whisper-Friendly Upgrades:
- * - Pre-creates and keeps warm BOTH Vosk recognizers ([warmWakeRecognizer] and [warmCommandRecognizer])
- *   plus the pre-warmed [AndroidOfflineSpeechRecognizer], reusing them via `.reset()` between commands.
- * - Keeps ONE continuous [AudioRecord] stream across wake detection -> command capture when Vosk is active
- *   and spoken wake reply is disabled, eliminating the mic release/recreate gap so the first words after
- *   "Thia" are never lost.
- * - Uses Vosk partial results + [WakeWordMatcher] for instant reaction on "Thia" (including Indian English
- *   variants & whispers) with a short 600 ms anti-double-trigger cooldown.
- * - Applies fast, allocation-free Automatic Gain Normalization (AGC) before Vosk decoding and removes the
- *   aggressive RMS energy gate so whispered and soft speech are detected reliably.
- * - Ends command capture quickly after ~800 ms of post-speech silence.
+ * Preserves the ultra-fast wake-to-command path:
+ * - Pre-warms BOTH Vosk recognizers ([warmWakeRecognizer] and [warmCommandRecognizer]) plus
+ *   [AndroidOfflineSpeechRecognizer], reusing them via `.reset()` between commands.
+ * - Keeps ONE continuous [AudioRecord] stream across wake detection -> command capture with 0 ms mic gap.
+ * - Uses [WakeIsolationFilter] so family conversations don't falsely trigger "Thia" (pre-wake pause,
+ *   partial/final consistency, quiet home mode, and 3-in-10-min adaptive strictness) without hurting whispers.
+ * - Ends command capture after ~800 ms post-speech silence, or returns quietly after ~3s if nothing is spoken.
  */
 class OfflineVoicePipeline(
     private val context: Context,
@@ -59,6 +55,7 @@ class OfflineVoicePipeline(
 ) {
     private val micMutex = Mutex()
     private val androidOfflineStt = AndroidOfflineSpeechRecognizer(context)
+    private val wakeIsolationFilter = WakeIsolationFilter()
 
     @Volatile
     private var voskModel: Model? = null
@@ -66,7 +63,6 @@ class OfflineVoicePipeline(
     @Volatile
     private var loadedModelPath: String? = null
 
-    // Pre-warmed Vosk recognizers reused via reset() to eliminate wake-to-command setup latency
     @Volatile
     private var warmWakeRecognizer: Recognizer? = null
 
@@ -79,7 +75,6 @@ class OfflineVoicePipeline(
     @Volatile
     private var lastWakeTimestampMs: Long = 0L
 
-    // Smooth AGC gain envelope preserved across consecutive frames
     private var smoothedGain: Float = 1.0f
 
     fun hasRecordAudioPermission(): Boolean {
@@ -92,16 +87,30 @@ class OfflineVoicePipeline(
     fun isAndroidOfflineSttAvailable(): Boolean = androidOfflineStt.isAvailable()
 
     /**
-     * Pre-warms Android's offline SpeechRecognizer so fallback capture has zero cold-start delay.
+     * Records a false or empty wake-up ("nothing", 3s silence timeout, or 8+ word ignored chatter)
+     * to trigger 30-min adaptive strictness after 3 dismissals within 10 minutes.
      */
+    fun recordFalseOrEmptyWake() {
+        wakeIsolationFilter.recordFalseOrEmptyWake()
+        val adaptive = wakeIsolationFilter.isAdaptiveStrictnessActive()
+        JarvisStateHolder.update {
+            if (it.isAdaptiveStrictnessActive == adaptive) it
+            else it.copy(isAdaptiveStrictnessActive = adaptive)
+        }
+    }
+
+    fun refreshAdaptiveStrictnessUi() {
+        val adaptive = wakeIsolationFilter.isAdaptiveStrictnessActive()
+        JarvisStateHolder.update {
+            if (it.isAdaptiveStrictnessActive == adaptive) it
+            else it.copy(isAdaptiveStrictnessActive = adaptive)
+        }
+    }
+
     suspend fun warmUpEngines() {
         runCatching { androidOfflineStt.warmUp() }
     }
 
-    /**
-     * Loads the offline Vosk model into native memory and pre-creates both warm Recognizer instances
-     * (only once per model path).
-     */
     suspend fun ensureVoskLoaded(preferredLanguage: SpeechLanguage): Boolean = withContext(Dispatchers.IO) {
         val modelDir: File = modelManager.ensureModelReady(preferredLanguage) ?: return@withContext false
         if (voskModel != null && loadedModelPath == modelDir.absolutePath &&
@@ -125,11 +134,6 @@ class OfflineVoicePipeline(
         }
     }
 
-    /**
-     * Fast path: waits for "Thia" and — when Vosk is handling both wake and command with no spoken
-     * wake reply — keeps the SAME [AudioRecord] running without releasing or recreating it, handing
-     * buffered audio straight into the pre-warmed command recognizer with zero gap.
-     */
     suspend fun awaitWakeAndCaptureCommand(
         settings: JarvisSettings,
         onWakeDetected: () -> Unit,
@@ -145,14 +149,17 @@ class OfflineVoicePipeline(
             settings.porcupineAccessKey.isNotBlank() &&
             ppnFile != null
 
-        // If Porcupine custom .ppn is active, run Porcupine for wake word, then hand over immediately
         if (canUsePorcupineCustom && ppnFile != null) {
             onWakeEngineResolved("Porcupine Custom \"Thia\" (.ppn)")
+            val effectivePorcupineSens = wakeIsolationFilter.effectiveSensitivity(
+                baseSensitivity = liveSensitivityOverride ?: settings.wakeSensitivity,
+                quietHomeMode = settings.quietHomeMode
+            )
             val porcupineResult = runCatching {
                 awaitPorcupineCustomWakeWord(
                     accessKey = settings.porcupineAccessKey,
                     ppnPath = ppnFile.absolutePath,
-                    sensitivity = liveSensitivityOverride ?: settings.wakeSensitivity
+                    sensitivity = effectivePorcupineSens
                 )
             }
             if (porcupineResult.isSuccess) {
@@ -165,18 +172,24 @@ class OfflineVoicePipeline(
             }
         }
 
-        // Check whether Vosk can handle BOTH wake word AND command capture on ONE continuous AudioRecord
         val willUseVoskForCommand = when (settings.speechEngine) {
             SpeechEngineType.VOSK_OFFLINE -> voskModel != null
             SpeechEngineType.AUTO_OFFLINE -> voskModel != null
             SpeechEngineType.ANDROID_OFFLINE -> false
         }
 
-        onWakeEngineResolved("Vosk Instant Grammar (\"Thia\")")
+        val modeSuffix = when {
+            settings.quietHomeMode -> " • Quiet Home"
+            wakeIsolationFilter.isAdaptiveStrictnessActive() -> " • Adaptive Strict"
+            else -> ""
+        }
+        onWakeEngineResolved("Vosk Instant Grammar (\"Thia\"$modeSuffix)")
+
         if (willUseVoskForCommand && !settings.speakWakeReply && warmWakeRecognizer != null && warmCommandRecognizer != null) {
             onSpeechEngineResolved("Vosk Offline (${settings.speechLanguage.bcp47})")
             return awaitVoskContinuousWakeAndCommand(
                 defaultSensitivity = settings.wakeSensitivity,
+                quietHomeMode = settings.quietHomeMode,
                 batterySaverMode = settings.batterySaverMode,
                 onWakeDetected = onWakeDetected,
                 onAmplitude = onAmplitude,
@@ -184,9 +197,9 @@ class OfflineVoicePipeline(
             )
         }
 
-        // Standard wake-only path (e.g., user chose Android Offline STT or enabled spoken wake reply)
         val woke = awaitVoskThiaGrammarWakeWord(
             defaultSensitivity = settings.wakeSensitivity,
+            quietHomeMode = settings.quietHomeMode,
             batterySaverMode = settings.batterySaverMode,
             onAmplitude = onAmplitude
         )
@@ -195,9 +208,6 @@ class OfflineVoicePipeline(
         return WakeAndCommandResult(wakeDetected = true, usedSingleStream = false)
     }
 
-    /**
-     * Runs Picovoice Porcupine using the user's real trained custom `thia_en_android.ppn` model file.
-     */
     private suspend fun awaitPorcupineCustomWakeWord(
         accessKey: String,
         ppnPath: String,
@@ -232,11 +242,12 @@ class OfflineVoicePipeline(
     }
 
     /**
-     * Single continuous AudioRecord stream: listens for "Thia" with whisper-ready AGC on partial results,
-     * then transitions IMMEDIATELY (0 ms mic gap) into command capture using the pre-warmed command recognizer.
+     * Single continuous AudioRecord stream: listens for an isolated "Thia" utterance via [WakeIsolationFilter]
+     * (with whisper AGC in normal mode), then hands the open mic stream directly to [captureCommandFromLiveStream].
      */
     private suspend fun awaitVoskContinuousWakeAndCommand(
         defaultSensitivity: Float,
+        quietHomeMode: Boolean,
         batterySaverMode: Boolean,
         onWakeDetected: () -> Unit,
         onAmplitude: (Float) -> Unit,
@@ -251,16 +262,15 @@ class OfflineVoicePipeline(
             val rawBuffer = ShortArray(frameSamples)
             val gainBuffer = ShortArray(frameSamples)
 
-            // Reset warm recognizers in-place (instant, zero native reallocation)
             runCatching { wakeRec.reset() }
             runCatching { cmdRec.reset() }
+            wakeIsolationFilter.resetAudioWindow()
             smoothedGain = 1.0f
 
             try {
                 JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
                 audioRecord.startRecording()
 
-                // ==================== PHASE 1: INSTANT WAKE WORD ("THIA") ====================
                 var woke = false
                 while (coroutineContext.isActive) {
                     val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
@@ -268,14 +278,15 @@ class OfflineVoicePipeline(
 
                     val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
                     val rawRms = computeRawRms(rawBuffer, read)
-                    val uiAmp = rawRmsToUiAmplitude(rawRms)
-                    onAmplitude(uiAmp * 0.45f)
+                    onAmplitude(rawRmsToUiAmplitude(rawRms) * 0.45f)
 
-                    // Only skip near-digital-zero silence at low sensitivity; whispers always pass through!
-                    val noiseFloor = noiseFloorForSensitivity(sensitivity)
+                    // Track pre-wake silence vs continuous conversation chatter
+                    wakeIsolationFilter.onAudioEnergyFrame(rawRms, quietHomeMode)
+
+                    // Only skip digital-zero floor at very low sensitivity; whispers always pass in normal mode!
+                    val noiseFloor = noiseFloorForSensitivity(sensitivity, quietHomeMode)
                     if (rawRms < noiseFloor) continue
 
-                    // Amplify soft/whispered audio cleanly before feeding Vosk
                     applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
 
                     val isFinal = wakeRec.acceptWaveForm(gainBuffer, read)
@@ -285,11 +296,17 @@ class OfflineVoicePipeline(
                         extractJsonField(wakeRec.partialResult, "partial")
                     }
 
-                    if (WakeWordMatcher.matches(text, sensitivity)) {
+                    if (wakeIsolationFilter.evaluateTranscript(
+                            text = text,
+                            isFinal = isFinal,
+                            baseSensitivity = sensitivity,
+                            quietHomeMode = quietHomeMode
+                        )
+                    ) {
                         val now = System.currentTimeMillis()
                         if (now - lastWakeTimestampMs > WAKE_COOLDOWN_MS) {
                             lastWakeTimestampMs = now
-                            Log.i(TAG, "Instant wake word \"Thia\" triggered (partial/final=\"$text\", rawRms=${rawRms.toInt()})")
+                            Log.i(TAG, "Isolated wake word \"Thia\" triggered (text=\"$text\", final=$isFinal, rawRms=${rawRms.toInt()})")
                             runCatching { wakeRec.reset() }
                             woke = true
                             break
@@ -301,10 +318,8 @@ class OfflineVoicePipeline(
                     return@withContext WakeAndCommandResult(wakeDetected = false)
                 }
 
-                // Fire non-blocking chime & switch HUD to LISTENING immediately while AudioRecord stays hot!
                 onWakeDetected()
 
-                // ==================== PHASE 2: ZERO-GAP COMMAND CAPTURE ====================
                 val spoken = captureCommandFromLiveStream(
                     audioRecord = audioRecord,
                     cmdRec = cmdRec,
@@ -331,11 +346,9 @@ class OfflineVoicePipeline(
         }
     }
 
-    /**
-     * Wake-only Vosk grammar loop (used when user enabled spoken wake reply or selected Android Offline STT).
-     */
     private suspend fun awaitVoskThiaGrammarWakeWord(
         defaultSensitivity: Float,
+        quietHomeMode: Boolean,
         batterySaverMode: Boolean,
         onAmplitude: (Float) -> Unit
     ): Boolean = micMutex.withLock {
@@ -347,6 +360,7 @@ class OfflineVoicePipeline(
             val rawBuffer = ShortArray(frameSamples)
             val gainBuffer = ShortArray(frameSamples)
             runCatching { wakeRec.reset() }
+            wakeIsolationFilter.resetAudioWindow()
             smoothedGain = 1.0f
 
             try {
@@ -360,7 +374,9 @@ class OfflineVoicePipeline(
                     val rawRms = computeRawRms(rawBuffer, read)
                     onAmplitude(rawRmsToUiAmplitude(rawRms) * 0.45f)
 
-                    val noiseFloor = noiseFloorForSensitivity(sensitivity)
+                    wakeIsolationFilter.onAudioEnergyFrame(rawRms, quietHomeMode)
+
+                    val noiseFloor = noiseFloorForSensitivity(sensitivity, quietHomeMode)
                     if (rawRms < noiseFloor) continue
 
                     applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
@@ -372,11 +388,17 @@ class OfflineVoicePipeline(
                         extractJsonField(wakeRec.partialResult, "partial")
                     }
 
-                    if (WakeWordMatcher.matches(text, sensitivity)) {
+                    if (wakeIsolationFilter.evaluateTranscript(
+                            text = text,
+                            isFinal = isFinal,
+                            baseSensitivity = sensitivity,
+                            quietHomeMode = quietHomeMode
+                        )
+                    ) {
                         val now = System.currentTimeMillis()
                         if (now - lastWakeTimestampMs > WAKE_COOLDOWN_MS) {
                             lastWakeTimestampMs = now
-                            Log.i(TAG, "Offline Vosk wake word \"Thia\" triggered: \"$text\"")
+                            Log.i(TAG, "Offline Vosk isolated wake \"Thia\" triggered: \"$text\"")
                             runCatching { wakeRec.reset() }
                             return@withContext true
                         }
@@ -394,10 +416,6 @@ class OfflineVoicePipeline(
         }
     }
 
-    /**
-     * Captures a spoken command offline using the user's preferred speech engine & Indian language profile,
-     * with automatic fallback between pre-warmed Vosk and pre-warmed Android On-Device SpeechRecognizer.
-     */
     suspend fun listenForCommand(
         settings: JarvisSettings,
         onAmplitude: (Float) -> Unit,
@@ -486,10 +504,6 @@ class OfflineVoicePipeline(
         }
     }
 
-    /**
-     * Shared low-latency command capture loop that reads from an already-active [AudioRecord],
-     * applies whisper-friendly AGC, and terminates rapidly after ~800 ms of silence.
-     */
     private suspend fun captureCommandFromLiveStream(
         audioRecord: AudioRecord,
         cmdRec: Recognizer,
@@ -511,6 +525,7 @@ class OfflineVoicePipeline(
         while (coroutineContext.isActive) {
             val now = System.currentTimeMillis()
             if (now - startTime >= maxDurationMs) break
+            // Silently return to standby if nothing is spoken for ~3 seconds
             if (!sawAnySpeech && (now - startTime) >= noSpeechTimeoutMs) break
 
             val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
@@ -518,10 +533,8 @@ class OfflineVoicePipeline(
 
             val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
             val rawRms = computeRawRms(rawBuffer, read)
-            val uiAmp = rawRmsToUiAmplitude(rawRms)
-            onAmplitude(uiAmp)
+            onAmplitude(rawRmsToUiAmplitude(rawRms))
 
-            // Apply AGC so whispered commands are transcribed accurately too
             applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
 
             if (rawRms > VOICE_ACTIVITY_RMS_THRESHOLD) {
@@ -547,7 +560,6 @@ class OfflineVoicePipeline(
                     val combined = if (accumulatedFinals.isEmpty()) partial else "$accumulatedFinals $partial"
                     onPartialTranscript(combined)
 
-                    // Instant accidental wake dismissal ("nothing" / "kuch nahi" / "never mind")
                     val trimmedLower = partial.trim().lowercase()
                     if (trimmedLower == "nothing" ||
                         trimmedLower == "kuch nahi" ||
@@ -626,9 +638,6 @@ class OfflineVoicePipeline(
         }
     }
 
-    /**
-     * Computes raw PCM16 RMS in 0..32768 range (zero allocations).
-     */
     private fun computeRawRms(samples: ShortArray, count: Int): Float {
         if (count <= 0) return 0f
         var sumSq = 0.0
@@ -639,18 +648,18 @@ class OfflineVoicePipeline(
         return sqrt(sumSq / count).toFloat()
     }
 
-    /**
-     * Maps raw PCM16 RMS into a responsive 0f..1f UI amplitude (sensitive to whispers too).
-     */
     private fun rawRmsToUiAmplitude(rawRms: Float): Float {
         return ((rawRms - 45f) / 3800f).coerceIn(0f, 1f)
     }
 
-    /**
-     * Ultra-low silence floor so whispered audio is NEVER discarded before reaching Vosk.
-     * At high sensitivity (>= 0.80), noise floor drops to 0f (every frame decoded).
-     */
-    private fun noiseFloorForSensitivity(sensitivity: Float): Float {
+    private fun noiseFloorForSensitivity(sensitivity: Float, quietHomeMode: Boolean): Float {
+        if (quietHomeMode) {
+            return when {
+                sensitivity >= 0.80f -> 35f
+                sensitivity >= 0.55f -> 75f
+                else -> 130f
+            }
+        }
         return when {
             sensitivity >= 0.80f -> 0f
             sensitivity >= 0.55f -> 18f
@@ -659,10 +668,6 @@ class OfflineVoicePipeline(
         }
     }
 
-    /**
-     * Fast, allocation-free Automatic Gain Normalization (AGC) that smoothly boosts whispered
-     * and soft-spoken PCM frames toward a clean speech RMS target (~4200) while preventing clipping.
-     */
     private fun applyAutoGainNormalization(
         input: ShortArray,
         output: ShortArray,
@@ -670,7 +675,6 @@ class OfflineVoicePipeline(
         rawRms: Float,
         sensitivity: Float
     ) {
-        // Max whisper gain scales smoothly with the Wake Sensitivity slider (3.5x .. 10.0x)
         val maxGain = 3.5f + (sensitivity * 6.8f)
         val targetGain = if (rawRms in 15f..AGC_TARGET_RMS) {
             (AGC_TARGET_RMS / rawRms).coerceIn(1.0f, maxGain)
@@ -678,7 +682,6 @@ class OfflineVoicePipeline(
             1.0f
         }
 
-        // Fast attack on whispers, smooth release so ambient floor doesn't pump
         val alpha = if (targetGain > smoothedGain) 0.35f else 0.15f
         smoothedGain += (targetGain - smoothedGain) * alpha
         val gain = smoothedGain.coerceIn(1.0f, maxGain)
@@ -704,21 +707,18 @@ class OfflineVoicePipeline(
     companion object {
         private const val TAG = "OfflineVoicePipeline"
         private const val SAMPLE_RATE = 16_000
-        private const val LOW_LATENCY_FRAME_SAMPLES = 1024 // 64 ms frames for instant partial wake reaction
-        private const val BATTERY_SAVER_FRAME_SAMPLES = 2048 // 128 ms frames in battery-saver mode
-        private const val WAKE_COOLDOWN_MS = 600L // Short anti-double-trigger guard
+        private const val LOW_LATENCY_FRAME_SAMPLES = 1024 // 64 ms frames
+        private const val BATTERY_SAVER_FRAME_SAMPLES = 2048 // 128 ms frames
+        private const val WAKE_COOLDOWN_MS = 600L
         private const val COMMAND_MAX_DURATION_MS = 7_500L
-        private const val COMMAND_NO_SPEECH_TIMEOUT_MS = 3_600L
-        private const val COMMAND_SILENCE_END_MS = 800L // Snappy 700-900 ms end-of-speech cutoff
-        private const val VOICE_ACTIVITY_RMS_THRESHOLD = 140f // Sensitive enough for quiet speech
+        private const val COMMAND_NO_SPEECH_TIMEOUT_MS = 3_000L // 3 seconds -> silent return to standby
+        private const val COMMAND_SILENCE_END_MS = 800L // ~800 ms end-of-speech cutoff
+        private const val VOICE_ACTIVITY_RMS_THRESHOLD = 140f
         private const val AGC_TARGET_RMS = 4200f
 
         @Volatile
         private var liveSensitivityOverride: Float? = null
 
-        /**
-         * Updates wake sensitivity immediately without restarting the foreground service.
-         */
         fun setLiveSensitivity(value: Float) {
             liveSensitivityOverride = value.coerceIn(0.15f, 0.95f)
         }

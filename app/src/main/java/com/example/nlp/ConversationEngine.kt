@@ -5,13 +5,18 @@ import com.example.data.prefs.ResponseLanguage
 /**
  * Natural, non-repetitive offline conversational response generator supporting
  * Indian English and Hinglish / Hindi responses.
- * Rotates phrasing so Thia never sounds robotic by repeating the exact same line back-to-back.
+ * Rotates short conversational phrasing so Thia never sounds robotic by repeating the same line.
  */
 class ConversationEngine {
 
     private var wakeCounter = 0
     private var greetingCounter = 0
     private var unknownCounter = 0
+    private var timeCounter = 0
+    private var batteryCounter = 0
+    private var flashCounter = 0
+    private var appCounter = 0
+    private var volCounter = 0
 
     fun shouldUseHindi(userSpokenText: String, preference: ResponseLanguage): Boolean {
         return when (preference) {
@@ -22,7 +27,7 @@ class ConversationEngine {
     }
 
     /**
-     * Short natural reply when the user says "Thia" to wake the assistant.
+     * Short natural reply when the user enables optional spoken wake replies.
      */
     fun wakeAck(preference: ResponseLanguage): String {
         val pool = when (preference) {
@@ -34,7 +39,6 @@ class ConversationEngine {
             else -> listOf(
                 "Yes, I'm listening.",
                 "Ready. Go ahead.",
-                "I'm here. What do you need?",
                 "Listening."
             )
         }
@@ -44,8 +48,8 @@ class ConversationEngine {
     fun greetingReply(hindi: Boolean): String {
         val pool = if (hindi) {
             listOf(
-                "Namaste! Main Thia hoon. Aapki kya madad karoon?",
-                "Hello! Boliye, kya karna hai?"
+                "Namaste! Main Thia hoon. Boliye kya karna hai?",
+                "Hello! Main taiyaar hoon. Aapki kya madad karoon?"
             )
         } else {
             listOf(
@@ -59,28 +63,76 @@ class ConversationEngine {
     fun unknownReply(rawText: String, hindi: Boolean): String {
         val pool = if (hindi) {
             listOf(
-                "Mujhe \"$rawText\" samajh nahi aaya. Aap app kholne, torch, battery ya music ke liye bol sakte hain.",
-                "Maaf kijiye, \"$rawText\" ke liye koi command nahi mila."
+                "Aap kya karna chahte hain?",
+                "Mujhe yeh samajh nahi aaya. Aap kya karna chahte hain?"
             )
         } else {
             listOf(
-                "I heard \"$rawText\", but I didn't match a command for that.",
-                "I'm not sure how to handle \"$rawText\" offline yet. Try saying help."
+                "What would you like me to do?",
+                "I'm not sure what you want for \"$rawText\". Tell me the command so I can remember it."
             )
         }
         return pool[unknownCounter++ % pool.size]
     }
 
-    fun flashlightReply(enabled: Boolean, hindi: Boolean): String {
+    fun confirmMediumActionReply(actionDescription: String, hindi: Boolean): String {
         return if (hindi) {
-            if (enabled) "Flashlight on kar diya hai." else "Flashlight band kar diya hai."
+            "Kya aap $actionDescription karna chahte hain?"
         } else {
-            if (enabled) "Flashlight turned on." else "Flashlight turned off."
+            "Did you want me to $actionDescription? Say yes or no."
         }
     }
 
+    fun learnedPhraseReply(phrase: String, executionReply: String, hindi: Boolean): String {
+        return if (hindi) {
+            "$executionReply Maine \"$phrase\" yaad rakh liya hai."
+        } else {
+            "$executionReply I'll remember \"$phrase\" for next time."
+        }
+    }
+
+    fun needInternetAskWifiReply(): String {
+        return "Iske liye internet chahiye. Kya main Wi-Fi on karun?"
+    }
+
+    fun askBeforeInternetReply(hindi: Boolean): String {
+        return if (hindi) {
+            "Iska jawab dene ke liye internet use karna hoga. Kya main online dekhun?"
+        } else {
+            "I need internet to look that up. Shall I check online?"
+        }
+    }
+
+    fun unlockPhoneForWifiReply(): String {
+        return "Phone unlock karke dobara boliye."
+    }
+
+    fun onlineDisabledReply(hindi: Boolean): String {
+        return if (hindi) {
+            "Online answers Settings mein band hain. Aap Settings se allow kar sakte hain."
+        } else {
+            "Online answers are turned off in Settings."
+        }
+    }
+
+    fun flashlightReply(enabled: Boolean, hindi: Boolean): String {
+        val pool = if (hindi) {
+            if (enabled) listOf("Flashlight on kar diya hai.", "Torch jala diya hai.", "Light on ho gayi hai.")
+            else listOf("Flashlight band kar diya hai.", "Torch off kar diya hai.", "Light band ho gayi hai.")
+        } else {
+            if (enabled) listOf("Flashlight turned on.", "Torch is on.", "Light is on now.")
+            else listOf("Flashlight turned off.", "Torch is off.", "Light is off now.")
+        }
+        return pool[flashCounter++ % pool.size]
+    }
+
     fun openingAppReply(appName: String, hindi: Boolean): String {
-        return if (hindi) "$appName khol rahi hoon." else "Opening $appName."
+        val pool = if (hindi) {
+            listOf("$appName khol rahi hoon.", "$appName open kar diya.", "Chaliye, $appName kholti hoon.")
+        } else {
+            listOf("Opening $appName.", "Launching $appName now.", "Here is $appName.")
+        }
+        return pool[appCounter++ % pool.size]
     }
 
     fun appNotFoundReply(query: String, hindi: Boolean): String {
@@ -92,17 +144,29 @@ class ConversationEngine {
     }
 
     fun batteryReply(percent: Int, isCharging: Boolean, hindi: Boolean): String {
-        return if (hindi) {
+        val pool = if (hindi) {
             val charge = if (isCharging) " aur phone charge ho raha hai" else ""
-            "Aapki battery $percent percent hai$charge."
+            listOf(
+                "Abhi battery $percent percent hai$charge.",
+                "Battery level $percent percent par hai$charge."
+            )
         } else {
             val charge = if (isCharging) " and charging" else ""
-            "Your battery is at $percent percent$charge."
+            listOf(
+                "Battery is at $percent percent$charge.",
+                "You have $percent percent battery left$charge."
+            )
         }
+        return pool[batteryCounter++ % pool.size]
     }
 
     fun timeReply(formattedTime: String, hindi: Boolean): String {
-        return if (hindi) "Abhi $formattedTime baje hain." else "It is $formattedTime."
+        val pool = if (hindi) {
+            listOf("Abhi $formattedTime baje hain.", "Time $formattedTime ho raha hai.")
+        } else {
+            listOf("It is $formattedTime.", "The time is $formattedTime.")
+        }
+        return pool[timeCounter++ % pool.size]
     }
 
     fun dateReply(formattedDate: String, hindi: Boolean): String {
@@ -110,13 +174,14 @@ class ConversationEngine {
     }
 
     fun volumeReply(directionUp: Boolean, percent: Int, hindi: Boolean): String {
-        return if (hindi) {
-            if (directionUp) "Volume badha kar $percent percent kar diya."
-            else "Volume kam kar ke $percent percent kar diya."
+        val pool = if (hindi) {
+            if (directionUp) listOf("Awaaz badha kar $percent percent kar di hai.", "Volume $percent percent kar diya.")
+            else listOf("Awaaz kam kar ke $percent percent kar di hai.", "Volume $percent percent par set hai.")
         } else {
-            if (directionUp) "Volume raised to $percent percent."
-            else "Volume lowered to $percent percent."
+            if (directionUp) listOf("Volume raised to $percent percent.", "Turned volume up to $percent percent.")
+            else listOf("Volume lowered to $percent percent.", "Turned volume down to $percent percent.")
         }
+        return pool[volCounter++ % pool.size]
     }
 
     fun settingsOpenedReply(target: SettingsTarget, hindi: Boolean): String {

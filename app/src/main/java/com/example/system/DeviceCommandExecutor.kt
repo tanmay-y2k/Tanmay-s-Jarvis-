@@ -1,6 +1,7 @@
 package com.example.system
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
@@ -9,6 +10,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -19,19 +24,26 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.data.CustomCommandRepository
+import com.example.data.LearnedPhraseRepository
 import com.example.data.db.CustomCommandEntity
 import com.example.data.db.RoutineToggle
 import com.example.data.prefs.JarvisPreferences
+import com.example.data.prefs.JarvisSettings
 import com.example.music.MusicController
 import com.example.music.MusicRepository
 import com.example.nlp.BrightnessAction
 import com.example.nlp.ConversationEngine
 import com.example.nlp.FuzzyMatcher
+import com.example.nlp.IntentConfidence
 import com.example.nlp.IntentParser
 import com.example.nlp.JarvisIntent
+import com.example.nlp.OnlineKnowledgeClient
 import com.example.nlp.SettingsTarget
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -43,21 +55,29 @@ data class ContactEntry(
 
 /**
  * Outcome of executing a spoken or typed command.
- * - [silentDismiss]: true when the user said "nothing" / "kuch nahi" to cancel an accidental wake-up,
- *   instructing the voice service to stop listening immediately and return quietly to STANDBY.
- * - [expectFollowUp]: true when Thia asked a clarification question (e.g., ambiguous contact or app).
+ * - [silentDismiss]: true when the user said "nothing" / "kuch nahi" OR an 8+ word casual chatter
+ *   sentence was ignored silently, telling the voice service to return cleanly to STANDBY.
+ * - [expectFollowUp]: true when Thia asked a question and wants to listen for the user's answer.
+ * - [recordAsFalseWake]: true when the wake word fired with no usable command so adaptive strictness tracks it.
  */
 data class ExecutionResult(
     val spokenResponse: String,
     val expectFollowUp: Boolean = false,
-    val silentDismiss: Boolean = false
+    val silentDismiss: Boolean = false,
+    val recordAsFalseWake: Boolean = false
 )
 
 /**
- * Unified offline command execution engine for Thia.
- * Executes custom Room routines, Smart App Launcher, official Android device controls
- * (flashlight, brightness, Wi-Fi/BT/Location/Display/Apps/Notifications settings, alarms, timers,
- * Do Not Disturb, screen lock/wake, home/recents/power menu), fuzzy contact calling, and Media3 music.
+ * Unified offline-first command execution engine for Thia.
+ *
+ * Strict execution order (offline commands NEVER wait on network):
+ * 1. Immediate accidental-wake dismissal ("nothing", "kuch nahi", "never mind").
+ * 2. Active follow-up / disambiguation / learning / Wi-Fi consent state.
+ * 3. User Custom Commands & Routines in Room.
+ * 4. User-taught Learned Phrases in Room.
+ * 5. Local [IntentParser] (HIGH confidence -> immediate; MEDIUM -> short yes/no confirmation).
+ * 6. LOW / Unknown -> Question heuristic (`AskAi` via Gemini REST or Wikipedia fallback with connectivity
+ *    panel flow) OR optional 3s Gemini JSON intent fallback OR 8+ word casual ignore OR Clarification + Learning.
  */
 class DeviceCommandExecutor(
     private val context: Context,
@@ -65,12 +85,21 @@ class DeviceCommandExecutor(
     private val musicController: MusicController,
     private val appLauncher: AppLauncherManager,
     private val customCommandRepository: CustomCommandRepository,
+    private val learnedPhraseRepository: LearnedPhraseRepository,
     private val preferences: JarvisPreferences,
     private val conversationEngine: ConversationEngine = ConversationEngine()
 ) {
     private sealed class PendingChoice {
         data class Contacts(val entries: List<ContactEntry>) : PendingChoice()
         data class Apps(val entries: List<InstalledApp>) : PendingChoice()
+        data class ConfirmIntent(
+            val intent: JarvisIntent,
+            val canonicalCommand: String,
+            val actionLabel: String
+        ) : PendingChoice()
+        data class LearnClarification(val originalUnknownPhrase: String) : PendingChoice()
+        data class ConfirmOnlineLookup(val question: String, val preferHindi: Boolean) : PendingChoice()
+        data class EnableInternetForQuestion(val question: String, val preferHindi: Boolean) : PendingChoice()
     }
 
     private var pendingChoice: PendingChoice? = null
@@ -88,44 +117,95 @@ class DeviceCommandExecutor(
         return true
     }
 
-    /**
-     * Parses raw text (English, Indian English, Hinglish, or Hindi), checks user Custom Commands first,
-     * then built-in intents, executes offline, and logs locally to Room.
-     */
+    private fun setPending(choice: PendingChoice, ttlMs: Long = 25_000L) {
+        pendingChoice = choice
+        pendingExpiresAtMs = System.currentTimeMillis() + ttlMs
+    }
+
     suspend fun handleSpokenText(rawText: String): ExecutionResult {
         return try {
             val settings = preferences.getSettingsOnce()
             val useHindi = conversationEngine.shouldUseHindi(rawText, settings.responseLanguage)
 
-            // 1. Check immediate accidental-wake dismissal ("nothing", "kuch nahi") first!
-            val parsed = IntentParser.parse(rawText, expectingConfirmation = hasPendingConfirmation())
-            if (parsed is JarvisIntent.DismissWake) {
+            val parsedDirect = IntentParser.parseWithConfidence(
+                rawInput = rawText,
+                expectingConfirmation = hasPendingConfirmation()
+            )
+
+            // 1. Always respect accidental-wake dismissal ("nothing", "kuch nahi") first!
+            if (parsedDirect.intent is JarvisIntent.DismissWake) {
+                val hadPending = hasPendingConfirmation()
                 pendingChoice = null
                 return ExecutionResult(
-                    spokenResponse = if (useHindi) "Theek hai, main standby par hoon." else "Standing by.",
+                    spokenResponse = "",
                     expectFollowUp = false,
-                    silentDismiss = true
+                    silentDismiss = true,
+                    recordAsFalseWake = !hadPending
                 )
             }
 
-            // 2. If not answering a pending confirmation, check user-created Custom Commands / Routines!
-            if (!hasPendingConfirmation()) {
-                val customMatch = runCatching { customCommandRepository.findMatchingCommand(rawText) }.getOrNull()
-                if (customMatch != null) {
-                    val result = executeCustomRoutine(customMatch, useHindi)
+            // 2. Handle active pending follow-ups (confirmations, learning, Wi-Fi consent, contacts, apps)
+            if (hasPendingConfirmation()) {
+                val activePending = pendingChoice
+                pendingChoice = null
+                return handleActivePending(
+                    pending = activePending!!,
+                    rawText = rawText,
+                    parsed = parsedDirect,
+                    settings = settings,
+                    useHindi = useHindi
+                )
+            }
+
+            // 3. User Custom Commands / Routines in Room (100% offline, instant)
+            val customMatch = runCatching { customCommandRepository.findMatchingCommand(rawText) }.getOrNull()
+            if (customMatch != null) {
+                val result = executeCustomRoutine(customMatch, useHindi)
+                runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                return result
+            }
+
+            // 4. User-taught Learned Phrases in Room (100% offline, instant)
+            val learnedMatch = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(rawText) }.getOrNull()
+            if (learnedMatch != null) {
+                val learnedParsed = IntentParser.parseWithConfidence(learnedMatch.canonicalCommand)
+                if (learnedParsed.intent !is JarvisIntent.Unknown) {
+                    val result = execute(learnedParsed.intent, useHindi)
                     runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                     return result
                 }
             }
 
-            val result = execute(parsed, useHindi)
-            if (!result.silentDismiss) {
-                runCatching {
-                    musicRepository.logCommand(spoken = rawText, response = result.spokenResponse)
+            // 5. Offline IntentParser result
+            when (parsedDirect.confidence) {
+                IntentConfidence.HIGH -> {
+                    val result = execute(parsedDirect.intent, useHindi)
+                    if (!result.silentDismiss) {
+                        runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                    }
+                    return result
+                }
+                IntentConfidence.MEDIUM -> {
+                    val summary = if (useHindi) {
+                        parsedDirect.actionSummaryHi.ifBlank { parsedDirect.actionSummaryEn }
+                    } else {
+                        parsedDirect.actionSummaryEn
+                    }
+                    setPending(
+                        PendingChoice.ConfirmIntent(
+                            intent = parsedDirect.intent,
+                            canonicalCommand = parsedDirect.canonicalCommand,
+                            actionLabel = summary
+                        )
+                    )
+                    val prompt = conversationEngine.confirmMediumActionReply(summary, useHindi)
+                    return ExecutionResult(spokenResponse = prompt, expectFollowUp = true)
+                }
+                IntentConfidence.LOW -> {
+                    return handleLowConfidenceInput(rawText, settings, useHindi)
                 }
             }
-            result
-        } catch (ce: kotlinx.coroutines.CancellationException) {
+        } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             Log.e(TAG, "Safe catch in handleSpokenText for \"$rawText\"", t)
@@ -135,13 +215,343 @@ class DeviceCommandExecutor(
         }
     }
 
+    private suspend fun handleLowConfidenceInput(
+        rawText: String,
+        settings: JarvisSettings,
+        useHindi: Boolean
+    ): ExecutionResult {
+        // Check if it looks like a real question -> Hybrid AskAi path
+        if (IntentParser.looksLikeQuestion(rawText)) {
+            if (!settings.allowOnlineAnswers) {
+                return ExecutionResult(conversationEngine.onlineDisabledReply(useHindi))
+            }
+            return routeOnlineQuestion(question = rawText, settings = settings, preferHindi = useHindi)
+        }
+
+        // Ignore 8+ word casual family chatter silently (never speak "I didn't understand")
+        if (IntentParser.isLongCasualChatter(rawText)) {
+            return ExecutionResult(
+                spokenResponse = "",
+                expectFollowUp = false,
+                silentDismiss = true,
+                recordAsFalseWake = true
+            )
+        }
+
+        // Optional Gemini 3s strict-JSON intent fallback ONLY when online mode is allowed without prompt
+        // and Gemini API key is configured. Never runs for offline commands already matched above.
+        if (settings.allowOnlineAnswers &&
+            !settings.askBeforeUsingInternet &&
+            settings.geminiApiKey.isNotBlank() &&
+            isDeviceOnline()
+        ) {
+            val mappedIntent = OnlineKnowledgeClient.classifyIntentWithGemini(rawText, settings.geminiApiKey)
+            if (mappedIntent != null && mappedIntent !is JarvisIntent.Unknown) {
+                if (mappedIntent is JarvisIntent.AskAi) {
+                    val answer = OnlineKnowledgeClient.answerQuestion(rawText, settings.geminiApiKey, useHindi)
+                    runCatching { musicRepository.logCommand(rawText, answer) }
+                    return ExecutionResult(answer)
+                }
+                val result = execute(mappedIntent, useHindi)
+                runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                return result
+            }
+        }
+
+        // Ask "Aap kya karna chahte hain?" and learn if the next utterance is a clear known command
+        setPending(PendingChoice.LearnClarification(originalUnknownPhrase = rawText), ttlMs = 25_000L)
+        return ExecutionResult(
+            spokenResponse = conversationEngine.unknownReply(rawText, useHindi),
+            expectFollowUp = true
+        )
+    }
+
+    private suspend fun handleActivePending(
+        pending: PendingChoice,
+        rawText: String,
+        parsed: com.example.nlp.ParsedIntentResult,
+        settings: JarvisSettings,
+        useHindi: Boolean
+    ): ExecutionResult {
+        return when (pending) {
+            is PendingChoice.Contacts -> {
+                if (parsed.intent is JarvisIntent.CancelPendingAction || IntentParser.isNoRejection(rawText)) {
+                    return ExecutionResult(if (useHindi) "Theek hai, call cancel kar diya." else "Okay, call cancelled.")
+                }
+                if (parsed.intent is JarvisIntent.ConfirmSelection) {
+                    val target = pending.entries.getOrNull(parsed.intent.index)
+                    if (target != null) ExecutionResult(placePhoneCall(target))
+                    else ExecutionResult("That choice wasn't valid. Call cancelled.")
+                } else {
+                    // User ignored confirmation and spoke a fresh command -> run cleanly
+                    handleSpokenText(rawText)
+                }
+            }
+            is PendingChoice.Apps -> {
+                if (parsed.intent is JarvisIntent.CancelPendingAction || IntentParser.isNoRejection(rawText)) {
+                    return ExecutionResult(if (useHindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
+                }
+                if (parsed.intent is JarvisIntent.ConfirmSelection) {
+                    val target = pending.entries.getOrNull(parsed.intent.index)
+                    if (target != null) {
+                        val ok = appLauncher.launchPackage(target.packageName)
+                        if (ok) ExecutionResult(conversationEngine.openingAppReply(target.label, useHindi))
+                        else ExecutionResult("Couldn't open ${target.label}.")
+                    } else {
+                        ExecutionResult("That choice wasn't valid. Cancelled.")
+                    }
+                } else {
+                    handleSpokenText(rawText)
+                }
+            }
+            is PendingChoice.ConfirmIntent -> {
+                when {
+                    IntentParser.isYesConfirmation(rawText) -> {
+                        val result = execute(pending.intent, useHindi)
+                        runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                        result
+                    }
+                    IntentParser.isNoRejection(rawText) || parsed.intent is JarvisIntent.CancelPendingAction -> {
+                        ExecutionResult(if (useHindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
+                    }
+                    parsed.confidence == IntentConfidence.HIGH && parsed.intent !is JarvisIntent.Unknown -> {
+                        execute(parsed.intent, useHindi)
+                    }
+                    else -> {
+                        ExecutionResult(if (useHindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
+                    }
+                }
+            }
+            is PendingChoice.LearnClarification -> {
+                if (IntentParser.isNoRejection(rawText) || parsed.intent is JarvisIntent.CancelPendingAction) {
+                    return ExecutionResult(if (useHindi) "Theek hai, chhod diya." else "Okay, never mind.")
+                }
+
+                // Check custom command match or clear offline intent
+                val customFollowUp = runCatching { customCommandRepository.findMatchingCommand(rawText) }.getOrNull()
+                if (customFollowUp != null) {
+                    val exec = executeCustomRoutine(customFollowUp, useHindi)
+                    learnedPhraseRepository.saveLearnedPhrase(
+                        rawUnknownPhrase = pending.originalUnknownPhrase,
+                        canonicalCommand = customFollowUp.triggerPhrase,
+                        actionLabel = customFollowUp.triggerPhrase
+                    )
+                    val combinedReply = conversationEngine.learnedPhraseReply(
+                        phrase = pending.originalUnknownPhrase,
+                        executionReply = exec.spokenResponse,
+                        hindi = useHindi
+                    )
+                    runCatching { musicRepository.logCommand(rawText, combinedReply) }
+                    return exec.copy(spokenResponse = combinedReply)
+                }
+
+                if (parsed.intent !is JarvisIntent.Unknown &&
+                    parsed.intent !is JarvisIntent.Greeting &&
+                    parsed.intent !is JarvisIntent.AskAi
+                ) {
+                    val exec = execute(parsed.intent, useHindi)
+                    val canonical = parsed.canonicalCommand.ifBlank { rawText }
+                    val label = if (useHindi) parsed.actionSummaryHi.ifBlank { canonical } else parsed.actionSummaryEn.ifBlank { canonical }
+                    learnedPhraseRepository.saveLearnedPhrase(
+                        rawUnknownPhrase = pending.originalUnknownPhrase,
+                        canonicalCommand = canonical,
+                        actionLabel = label
+                    )
+                    val combinedReply = conversationEngine.learnedPhraseReply(
+                        phrase = pending.originalUnknownPhrase,
+                        executionReply = exec.spokenResponse,
+                        hindi = useHindi
+                    )
+                    runCatching { musicRepository.logCommand(rawText, combinedReply) }
+                    return exec.copy(spokenResponse = combinedReply)
+                }
+
+                // If second response was ALSO a question, answer cleanly instead of dead-ending
+                if (IntentParser.looksLikeQuestion(rawText) && settings.allowOnlineAnswers) {
+                    return routeOnlineQuestion(rawText, settings, useHindi)
+                }
+
+                ExecutionResult(
+                    spokenResponse = if (useHindi) "Theek hai, abhi ke liye chhod diya." else "Okay, I'll leave that for now."
+                )
+            }
+            is PendingChoice.ConfirmOnlineLookup -> {
+                if (IntentParser.isYesConfirmation(rawText)) {
+                    return executeAskAiNow(pending.question, settings, pending.preferHindi)
+                }
+                ExecutionResult(if (pending.preferHindi) "Theek hai, online check nahi kiya." else "Okay, staying offline.")
+            }
+            is PendingChoice.EnableInternetForQuestion -> {
+                if (!IntentParser.isYesConfirmation(rawText)) {
+                    return ExecutionResult(if (pending.preferHindi) "Theek hai, cancel kar diya." else "Okay, staying offline.")
+                }
+
+                if (isDeviceLocked()) {
+                    return ExecutionResult(conversationEngine.unlockPhoneForWifiReply())
+                }
+
+                val launchedPanel = openInternetConnectivityPanel()
+                if (!launchedPanel) {
+                    return ExecutionResult(conversationEngine.unlockPhoneForWifiReply())
+                }
+
+                // Wait up to 30 seconds for connectivity to come online, then automatically retry!
+                val connected = awaitInternetConnectivity(timeoutMs = 30_000L)
+                if (!connected) {
+                    return ExecutionResult(
+                        if (pending.preferHindi) {
+                            "30 second mein internet connect nahi hua. Connect hone par dobara puchiyega."
+                        } else {
+                            "Internet didn't connect within 30 seconds. Please ask again once connected."
+                        }
+                    )
+                }
+
+                return executeAskAiNow(pending.question, settings, pending.preferHindi)
+            }
+        }
+    }
+
+    private suspend fun routeOnlineQuestion(
+        question: String,
+        settings: JarvisSettings,
+        preferHindi: Boolean
+    ): ExecutionResult {
+        if (!isDeviceOnline()) {
+            setPending(PendingChoice.EnableInternetForQuestion(question, preferHindi), ttlMs = 25_000L)
+            return ExecutionResult(
+                spokenResponse = conversationEngine.needInternetAskWifiReply(),
+                expectFollowUp = true
+            )
+        }
+
+        if (settings.askBeforeUsingInternet) {
+            setPending(PendingChoice.ConfirmOnlineLookup(question, preferHindi), ttlMs = 25_000L)
+            return ExecutionResult(
+                spokenResponse = conversationEngine.askBeforeInternetReply(preferHindi),
+                expectFollowUp = true
+            )
+        }
+
+        return executeAskAiNow(question, settings, preferHindi)
+    }
+
+    private suspend fun executeAskAiNow(
+        question: String,
+        settings: JarvisSettings,
+        preferHindi: Boolean
+    ): ExecutionResult {
+        val answer = OnlineKnowledgeClient.answerQuestion(
+            question = question,
+            geminiApiKey = settings.geminiApiKey,
+            preferHindi = preferHindi
+        )
+        runCatching { musicRepository.logCommand(question, answer) }
+        return ExecutionResult(spokenResponse = answer)
+    }
+
+    private fun isDeviceOnline(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.recoverCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }.getOrDefault(false)
+    }
+
+    private fun isDeviceLocked(): Boolean {
+        return runCatching {
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            km?.isKeyguardLocked == true
+        }.getOrDefault(false)
+    }
+
+    private fun openInternetConnectivityPanel(): Boolean {
+        val primaryIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        return try {
+            context.startActivity(primaryIntent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Connectivity panel unavailable, trying Wi-Fi settings fallback", e)
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    private suspend fun awaitInternetConnectivity(timeoutMs: Long): Boolean {
+        if (isDeviceOnline()) return true
+
+        val connectedDeferred = CompletableDeferred<Boolean>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!connectedDeferred.isCompleted) {
+                    connectedDeferred.complete(true)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !connectedDeferred.isCompleted
+                ) {
+                    connectedDeferred.complete(true)
+                }
+            }
+        }
+
+        val registered = runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, callback)
+            true
+        }.getOrDefault(false)
+
+        return try {
+            if (!registered) {
+                // Safe polling fallback up to timeoutMs
+                val deadline = System.currentTimeMillis() + timeoutMs
+                while (System.currentTimeMillis() < deadline) {
+                    if (isDeviceOnline()) return true
+                    kotlinx.coroutines.delay(500L)
+                }
+                isDeviceOnline()
+            } else {
+                withTimeoutOrNull(timeoutMs) {
+                    if (isDeviceOnline()) true else connectedDeferred.await()
+                } ?: isDeviceOnline()
+            }
+        } finally {
+            if (registered) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
     private suspend fun execute(intent: JarvisIntent, hindi: Boolean): ExecutionResult {
         return when (intent) {
             JarvisIntent.DismissWake -> {
                 pendingChoice = null
                 ExecutionResult(
-                    spokenResponse = if (hindi) "Theek hai, standby." else "Standing by.",
-                    silentDismiss = true
+                    spokenResponse = "",
+                    silentDismiss = true,
+                    recordAsFalseWake = true
                 )
             }
             JarvisIntent.Greeting -> ExecutionResult(conversationEngine.greetingReply(hindi))
@@ -156,7 +566,7 @@ class DeviceCommandExecutor(
             is JarvisIntent.SetFlashlight -> ExecutionResult(toggleFlashlight(intent.enabled, hindi))
             is JarvisIntent.CallContact -> handleCallContact(intent.contactQuery, hindi)
             is JarvisIntent.LaunchApp -> handleLaunchApp(intent.appQuery, hindi)
-            is JarvisIntent.ConfirmSelection -> handlePendingSelection(intent.index, hindi)
+            is JarvisIntent.ConfirmSelection -> ExecutionResult("Nothing is waiting for selection.")
             JarvisIntent.CancelPendingAction -> {
                 pendingChoice = null
                 ExecutionResult(if (hindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
@@ -226,6 +636,11 @@ class DeviceCommandExecutor(
             JarvisIntent.LikeCurrentSong -> ExecutionResult(likeCurrentSong(true))
             JarvisIntent.UnlikeCurrentSong -> ExecutionResult(likeCurrentSong(false))
             JarvisIntent.OpenPowerMenu -> ExecutionResult(openPowerMenu())
+            is JarvisIntent.AskAi -> {
+                val s = preferences.getSettingsOnce()
+                if (!s.allowOnlineAnswers) ExecutionResult(conversationEngine.onlineDisabledReply(hindi))
+                else routeOnlineQuestion(intent.question, s, hindi)
+            }
             JarvisIntent.Help -> ExecutionResult(
                 if (hindi) {
                     "Aap mujhse WhatsApp ya YouTube kholne, torch on off karne, battery aur time puchne, alarm ya timer lagane, call karne, aur gaane bajane ke liye bol sakte hain."
@@ -294,8 +709,7 @@ class DeviceCommandExecutor(
                 else ExecutionResult("I couldn't launch ${lookup.app.label}.")
             }
             is AppLaunchLookupResult.Ambiguous -> {
-                pendingChoice = PendingChoice.Apps(lookup.options)
-                pendingExpiresAtMs = System.currentTimeMillis() + 20_000L
+                setPending(PendingChoice.Apps(lookup.options), ttlMs = 20_000L)
                 val spokenOptions = lookup.options.mapIndexed { idx, app ->
                     "${idx + 1}: ${app.label}"
                 }.joinToString(", or ")
@@ -342,8 +756,6 @@ class DeviceCommandExecutor(
     }
 
     private fun closeCurrentApp(hindi: Boolean): String {
-        // Android security policy does not allow third-party apps to force-kill other apps;
-        // returning to Home screen is the official, safe user-approved equivalent.
         return if (JarvisAccessibilityService.performHome()) {
             if (hindi) "App se bahar aa kar home screen par ja rahi hoon." else "Returning to the home screen."
         } else {
@@ -376,7 +788,6 @@ class DeviceCommandExecutor(
             context.startActivity(intent)
             conversationEngine.settingsOpenedReply(target, hindi)
         } catch (e: Exception) {
-            // Fallback to general Wi-Fi or main settings if OEM omits Panel intent
             runCatching {
                 val fallback = Intent(
                     if (target == SettingsTarget.WIFI) Settings.ACTION_WIFI_SETTINGS else Settings.ACTION_SETTINGS
@@ -580,8 +991,7 @@ class DeviceCommandExecutor(
         }
 
         if (closeCompetitors.size > 1 && top.score < 0.99) {
-            pendingChoice = PendingChoice.Contacts(closeCompetitors.map { it.item })
-            pendingExpiresAtMs = System.currentTimeMillis() + 20_000L
+            setPending(PendingChoice.Contacts(closeCompetitors.map { it.item }), ttlMs = 20_000L)
             val spokenOptions = closeCompetitors.mapIndexed { idx, match ->
                 "${idx + 1}: ${match.item.displayName}"
             }.joinToString(", or ")
@@ -596,29 +1006,6 @@ class DeviceCommandExecutor(
         }
 
         return ExecutionResult(placePhoneCall(top.item))
-    }
-
-    private fun handlePendingSelection(index: Int, hindi: Boolean): ExecutionResult {
-        val choice = pendingChoice
-        pendingChoice = null
-        return when (choice) {
-            is PendingChoice.Contacts -> {
-                val target = choice.entries.getOrNull(index)
-                if (target != null) ExecutionResult(placePhoneCall(target))
-                else ExecutionResult("That choice wasn't valid. Call cancelled.")
-            }
-            is PendingChoice.Apps -> {
-                val target = choice.entries.getOrNull(index)
-                if (target != null) {
-                    val ok = appLauncher.launchPackage(target.packageName)
-                    if (ok) ExecutionResult(conversationEngine.openingAppReply(target.label, hindi))
-                    else ExecutionResult("Couldn't open ${target.label}.")
-                } else {
-                    ExecutionResult("That choice wasn't valid. Cancelled.")
-                }
-            }
-            null -> ExecutionResult("Nothing is waiting for confirmation.")
-        }
     }
 
     private suspend fun loadDeviceContacts(): List<ContactEntry> = withContext(Dispatchers.IO) {

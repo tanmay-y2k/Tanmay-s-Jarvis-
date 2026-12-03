@@ -16,9 +16,23 @@ enum class BrightnessAction {
     SET
 }
 
+enum class IntentConfidence {
+    HIGH,
+    MEDIUM,
+    LOW
+}
+
+data class ParsedIntentResult(
+    val intent: JarvisIntent,
+    val confidence: IntentConfidence,
+    val actionSummaryEn: String = "",
+    val actionSummaryHi: String = "",
+    val canonicalCommand: String = ""
+)
+
 /**
- * Strongly-typed representation of every offline command Thia understands
- * in Indian English, Hinglish, and Hindi.
+ * Strongly-typed representation of every command Thia understands
+ * in Indian English, Hinglish, and Hindi, plus the optional hybrid AskAi intent.
  */
 sealed class JarvisIntent {
     // 0. Accidental Wake-Up Dismissal ("nothing", "kuch nahi", "never mind")
@@ -85,7 +99,10 @@ sealed class JarvisIntent {
     data object RepeatLastAction : JarvisIntent()
     data object Greeting : JarvisIntent()
 
-    // 10. Assistant Utility
+    // 10. Hybrid Online Knowledge Fallback (used ONLY when offline parser fails on a question)
+    data class AskAi(val question: String) : JarvisIntent()
+
+    // 11. Assistant Utility
     data object Help : JarvisIntent()
     data class Unknown(val rawText: String) : JarvisIntent()
 }

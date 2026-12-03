@@ -44,7 +44,8 @@
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
-    <!-- Local offline/online status badge check only (never uploads audio) -->
+    <!-- Hybrid online knowledge fallback (used only when offline parser cannot answer a question) -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Optional hardware features (do not restrict installation on tablets/devices without them) -->

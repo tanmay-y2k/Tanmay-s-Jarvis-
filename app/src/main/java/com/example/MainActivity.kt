@@ -52,6 +52,7 @@ import com.example.ui.JarvisViewModel
 import com.example.ui.screens.BatteryHelpScreen
 import com.example.ui.screens.CustomCommandsScreen
 import com.example.ui.screens.JarvisCoreScreen
+import com.example.ui.screens.LearnedPhrasesScreen
 import com.example.ui.screens.MusicLibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.OnboardingPermissionsScreen
@@ -73,6 +74,7 @@ private object Routes {
     const val NOW_PLAYING = "now_playing"
     const val SETTINGS = "settings"
     const val BATTERY_HELP = "battery_help"
+    const val LEARNED_PHRASES = "learned_phrases"
 }
 
 private data class TopNavItem(
@@ -83,7 +85,7 @@ private data class TopNavItem(
 )
 
 /**
- * Main entry point for THIA Offline Voice Assistant.
+ * Main entry point for THIA Offline-First Voice Assistant.
  * Uses edge-to-edge rendering, adaptive NavigationBar / NavigationRail, and scoped per-route state
  * collection so high-frequency audio or playback updates never recompose unrelated screens.
  */
@@ -119,7 +121,6 @@ private fun ThiaRootApp(
 ) {
     val navController = rememberNavController()
 
-    // Collect ONLY onboardingCompleted at root so the Scaffold & NavHost never recompose on audio/playback updates
     val onboardingCompletedFlow = remember(viewModel) {
         viewModel.settings.map { it.onboardingCompleted }.distinctUntilChanged()
     }
@@ -342,13 +343,16 @@ private fun ThiaRootApp(
                         val settings by viewModel.settings.collectAsStateWithLifecycle()
                         val assistantState by viewModel.assistantState.collectAsStateWithLifecycle()
                         val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
+                        val learnedPhrases by viewModel.learnedPhrases.collectAsStateWithLifecycle()
 
                         SettingsScreen(
                             settings = settings,
                             assistantState = assistantState,
                             availableVoices = availableVoices,
+                            learnedPhrasesCount = learnedPhrases.size,
                             onToggleWakeWordEnabled = { viewModel.setWakeWordEnabled(it) },
                             onToggleSpeakWakeReply = { viewModel.setSpeakWakeReply(it) },
+                            onToggleQuietHomeMode = { viewModel.setQuietHomeMode(it) },
                             onSelectWakeEngine = { viewModel.setWakeWordEngine(it) },
                             onSelectSpeechEngine = { viewModel.setSpeechEngine(it) },
                             onSelectSpeechLanguage = { viewModel.setSpeechLanguage(it) },
@@ -356,14 +360,29 @@ private fun ThiaRootApp(
                             onSavePorcupineKey = { viewModel.setPorcupineAccessKey(it) },
                             onWakeSensitivityChange = { viewModel.setWakeSensitivity(it) },
                             onSelectTtsVoice = { viewModel.setTtsVoice(it) },
+                            onTestTtsVoice = { viewModel.testOfflineVoice(it) },
                             onSpeechRateChange = { viewModel.setSpeechRate(it) },
                             onTtsPitchChange = { viewModel.setTtsPitch(it) },
+                            onToggleAllowOnlineAnswers = { viewModel.setAllowOnlineAnswers(it) },
+                            onToggleAskBeforeUsingInternet = { viewModel.setAskBeforeUsingInternet(it) },
+                            onSaveGeminiApiKey = { viewModel.setGeminiApiKey(it) },
                             onBatterySaverChange = { viewModel.setBatterySaverMode(it) },
                             onAutoStartBootChange = { viewModel.setAutoStartOnBoot(it) },
                             onImportCustomPpn = { viewModel.importCustomThiaPpn(it) },
                             onImportVoskZip = { viewModel.importVoskModelZip(it) },
+                            onOpenLearnedPhrases = { navController.navigate(Routes.LEARNED_PHRASES) },
                             onOpenPermissionsWizard = { navController.navigate(Routes.ONBOARDING) },
                             onOpenBatteryHelp = { navController.navigate(Routes.BATTERY_HELP) }
+                        )
+                    }
+
+                    composable(Routes.LEARNED_PHRASES) {
+                        val learnedPhrases by viewModel.learnedPhrases.collectAsStateWithLifecycle()
+                        LearnedPhrasesScreen(
+                            phrases = learnedPhrases,
+                            onDeletePhrase = { viewModel.deleteLearnedPhrase(it) },
+                            onClearAll = { viewModel.clearLearnedPhrases() },
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

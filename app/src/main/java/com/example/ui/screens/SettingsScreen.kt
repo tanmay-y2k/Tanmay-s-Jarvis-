@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,7 +30,10 @@ import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Translate
@@ -86,17 +90,19 @@ import com.example.voice.AssistantRuntimeState
 import com.example.voice.OfflineVoiceOption
 
 /**
- * Settings screen controlling THIA's custom "Thia" wake-word `.ppn` model, spoken wake reply toggle
- * (OFF by default), whisper-tuned wake sensitivity, Indian English/Hindi/Hinglish offline STT,
- * configurable local TTS voice, Battery-Saving Mode, microphone privacy, and OEM reliability guides.
+ * Settings screen controlling THIA's custom "Thia" wake word, Quiet Home mode,
+ * Indian English/Hindi/Hinglish offline STT, Hybrid Online Answers (Gemini / Wikipedia),
+ * natural bilingual offline TTS voices with "Test voice", Learned Phrases, and battery reliability.
  */
 @Composable
 fun SettingsScreen(
     settings: JarvisSettings,
     assistantState: AssistantRuntimeState,
     availableVoices: List<OfflineVoiceOption>,
+    learnedPhrasesCount: Int,
     onToggleWakeWordEnabled: (Boolean) -> Unit,
     onToggleSpeakWakeReply: (Boolean) -> Unit,
+    onToggleQuietHomeMode: (Boolean) -> Unit,
     onSelectWakeEngine: (WakeWordEngineType) -> Unit,
     onSelectSpeechEngine: (SpeechEngineType) -> Unit,
     onSelectSpeechLanguage: (SpeechLanguage) -> Unit,
@@ -104,12 +110,17 @@ fun SettingsScreen(
     onSavePorcupineKey: (String) -> Unit,
     onWakeSensitivityChange: (Float) -> Unit,
     onSelectTtsVoice: (String) -> Unit,
+    onTestTtsVoice: (OfflineVoiceOption?) -> Unit,
     onSpeechRateChange: (Float) -> Unit,
     onTtsPitchChange: (Float) -> Unit,
+    onToggleAllowOnlineAnswers: (Boolean) -> Unit,
+    onToggleAskBeforeUsingInternet: (Boolean) -> Unit,
+    onSaveGeminiApiKey: (String) -> Unit,
     onBatterySaverChange: (Boolean) -> Unit,
     onAutoStartBootChange: (Boolean) -> Unit,
     onImportCustomPpn: (Uri) -> Unit,
     onImportVoskZip: (Uri) -> Unit,
+    onOpenLearnedPhrases: () -> Unit,
     onOpenPermissionsWizard: () -> Unit,
     onOpenBatteryHelp: () -> Unit,
     modifier: Modifier = Modifier
@@ -117,6 +128,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     var porcupineKeyDraft by remember(settings.porcupineAccessKey) {
         mutableStateOf(settings.porcupineAccessKey)
+    }
+    var geminiKeyDraft by remember(settings.geminiApiKey) {
+        mutableStateOf(settings.geminiApiKey)
     }
 
     val zipPickerLauncher = rememberLauncherForActivityResult(
@@ -148,7 +162,7 @@ fun SettingsScreen(
                 color = TextPrimary
             )
             Text(
-                text = "THIA WAKE WORD, INDIAN STT, VOICE & BATTERY",
+                text = "THIA WAKE WORD, HYBRID AI, VOICE & BATTERY",
                 style = MaterialTheme.typography.labelSmall,
                 color = ArcCyan
             )
@@ -175,7 +189,7 @@ fun SettingsScreen(
                             color = TextPrimary
                         )
                         Text(
-                            text = "100% local on-device detection • Say \"nothing\" to cancel accidental wakes",
+                            text = "Isolated-utterance detection • Say \"nothing\" to cancel accidental wakes",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )
@@ -217,6 +231,42 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                // Quiet home mode (stricter wake word for multi-person family conversations)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Quiet home mode (stricter wake word)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Reduces false triggers when 2–3 people talk nearby. Normal mode keeps max whisper sensitivity.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.quietHomeMode,
+                        onCheckedChange = onToggleQuietHomeMode,
+                        colors = SwitchDefaults.colors(checkedThumbColor = VoidObsidian, checkedTrackColor = ArcCyan),
+                        modifier = Modifier.testTag("quiet_home_mode_switch")
+                    )
+                }
+
+                if (assistantState.isAdaptiveStrictnessActive) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Adaptive strictness temporarily active (30m) after repeated empty wakes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AlertAmber
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 WakeWordEngineType.entries.forEach { engine ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -237,7 +287,6 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Custom trained .ppn file status + Import button
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = if (assistantState.hasCustomPpnModel) Icons.Filled.CheckCircle else Icons.Filled.WarningAmber,
@@ -321,7 +370,96 @@ fun SettingsScreen(
             }
         }
 
-        // ==================== 2. INDIAN ACCENT & HINGLISH SPEECH RECOGNITION ====================
+        // ==================== 2. HYBRID ONLINE KNOWLEDGE FALLBACK ====================
+        Card(
+            colors = CardDefaults.cardColors(containerColor = PanelSurface),
+            border = BorderStroke(1.dp, HairlineBorder),
+            shape = MaterialTheme.shapes.large,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Public, contentDescription = null, tint = ArcCyan)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Hybrid Online Answers",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
+                }
+                Text(
+                    text = "Offline device/app/music commands NEVER wait for internet. Only unmatched questions (\"who\", \"what\", \"kya\", \"kaise\") use online lookup.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Allow online answers", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text(
+                            "Answer open-ended questions via Gemini API (or free Wikipedia REST fallback).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.allowOnlineAnswers,
+                        onCheckedChange = onToggleAllowOnlineAnswers,
+                        colors = SwitchDefaults.colors(checkedThumbColor = VoidObsidian, checkedTrackColor = ArcCyan),
+                        modifier = Modifier.testTag("allow_online_answers_switch")
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Ask before using internet", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text(
+                            "Confirm by voice before checking online or opening connectivity panel.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.askBeforeUsingInternet,
+                        onCheckedChange = onToggleAskBeforeUsingInternet,
+                        colors = SwitchDefaults.colors(checkedThumbColor = VoidObsidian, checkedTrackColor = ArcCyan),
+                        modifier = Modifier.testTag("ask_before_internet_switch")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = geminiKeyDraft,
+                    onValueChange = { geminiKeyDraft = it },
+                    label = { Text("Gemini API Key (Optional • DataStore)") },
+                    placeholder = { Text("Leave blank to use free Wikipedia summaries") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ArcCyan,
+                        unfocusedBorderColor = HairlineBorder,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gemini_api_key_input")
+                )
+
+                Button(
+                    onClick = { onSaveGeminiApiKey(geminiKeyDraft) },
+                    colors = ButtonDefaults.buttonColors(containerColor = PanelElevated, contentColor = ArcCyan),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .testTag("save_gemini_key_button")
+                ) {
+                    Text("Save Gemini API Key")
+                }
+            }
+        }
+
+        // ==================== 3. INDIAN ACCENT & HINGLISH SPEECH RECOGNITION ====================
         Card(
             colors = CardDefaults.cardColors(containerColor = PanelSurface),
             border = BorderStroke(1.dp, HairlineBorder),
@@ -433,7 +571,7 @@ fun SettingsScreen(
             }
         }
 
-        // ==================== 3. CONFIGURABLE ASSISTANT VOICE (OFFLINE TTS) ====================
+        // ==================== 4. CONFIGURABLE ASSISTANT VOICE (OFFLINE TTS) ====================
         Card(
             colors = CardDefaults.cardColors(containerColor = PanelSurface),
             border = BorderStroke(1.dp, HairlineBorder),
@@ -441,11 +579,33 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = ArcCyan)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Assistant Voice (Offline TTS)", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = ArcCyan)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Assistant Voice (Offline TTS)", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = { onTestTtsVoice(null) },
+                        border = BorderStroke(1.dp, ArcCyan.copy(alpha = 0.6f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("test_selected_voice_button")
+                    ) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Test voice", color = ArcCyan, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
+                Text(
+                    text = "Automatically switches between offline Hindi (hi-IN) & English (en-IN) voices per sentence.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -473,7 +633,7 @@ fun SettingsScreen(
                 if (availableVoices.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text("Installed Offline Voices", style = MaterialTheme.typography.labelMedium, color = ArcCyan)
-                    availableVoices.take(6).forEach { voice ->
+                    availableVoices.take(8).forEach { voice ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -486,14 +646,27 @@ fun SettingsScreen(
                                 onClick = { onSelectTtsVoice(voice.name) },
                                 colors = RadioButtonDefaults.colors(selectedColor = ArcCyan, unselectedColor = TextMuted)
                             )
-                            Text(voice.displayLabel, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                            Text(
+                                text = voice.displayLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = { onTestTtsVoice(voice) },
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text("Test", color = ArcCyan, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // ==================== 4. BATTERY OPTIMIZATION, PRIVACY & RELIABILITY ====================
+        // ==================== 5. LEARNED PHRASES, BATTERY & RELIABILITY ====================
         Card(
             colors = CardDefaults.cardColors(containerColor = PanelSurface),
             border = BorderStroke(1.dp, HairlineBorder),
@@ -501,7 +674,15 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Performance, Privacy & Reliability", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Text("Learning, Performance & Reliability", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+
+                SettingsNavRow(
+                    icon = Icons.Filled.Psychology,
+                    title = "Learned Voice Phrases ($learnedPhrasesCount)",
+                    subtitle = "View or delete custom phrase aliases Thia learned from you",
+                    onClick = onOpenLearnedPhrases,
+                    testTag = "open_learned_phrases_row"
+                )
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.BatterySaver, contentDescription = null, tint = PulseEmerald, modifier = Modifier.size(22.dp))
@@ -579,7 +760,7 @@ fun SettingsScreen(
                     Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = PulseEmerald, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Privacy Guarantee: Thia never performs hidden recording and never uploads microphone audio to any server. Stopping or pausing Thia immediately releases the hardware microphone.",
+                        text = "Privacy Guarantee: Microphone audio is always processed locally on-device and never uploaded. Online lookup only runs as text when enabled for unmatched questions.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )

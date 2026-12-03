@@ -61,17 +61,22 @@ data class JarvisSettings(
     val autoStartOnBoot: Boolean = true,
     val wakeWordEnabled: Boolean = true,
     val speakWakeReply: Boolean = false,
+    val quietHomeMode: Boolean = false,
     val wakeWordEngine: WakeWordEngineType = WakeWordEngineType.VOSK_GRAMMAR_THIA,
     val speechEngine: SpeechEngineType = SpeechEngineType.AUTO_OFFLINE,
     val speechLanguage: SpeechLanguage = SpeechLanguage.ENGLISH_IN,
     val responseLanguage: ResponseLanguage = ResponseLanguage.AUTO_MATCH,
     val porcupineAccessKey: String = "",
     val wakeSensitivity: Float = 0.78f,
-    val speechRate: Float = 1.0f,
-    val ttsPitch: Float = 0.96f,
+    val speechRate: Float = 0.95f,
+    val ttsPitch: Float = 1.0f,
     val selectedTtsVoiceName: String = "",
     val batterySaverMode: Boolean = false,
-    val assistantEnabled: Boolean = false
+    val assistantEnabled: Boolean = false,
+    // Hybrid system settings (offline always first; online only on unmatched questions/fallback)
+    val allowOnlineAnswers: Boolean = true,
+    val askBeforeUsingInternet: Boolean = true,
+    val geminiApiKey: String = ""
 )
 
 /**
@@ -84,6 +89,7 @@ class JarvisPreferences(private val context: Context) {
         val AUTO_START_ON_BOOT = booleanPreferencesKey("auto_start_on_boot")
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val SPEAK_WAKE_REPLY = booleanPreferencesKey("speak_wake_reply")
+        val QUIET_HOME_MODE = booleanPreferencesKey("quiet_home_mode")
         val WAKE_WORD_ENGINE = stringPreferencesKey("wake_word_engine")
         val SPEECH_ENGINE = stringPreferencesKey("speech_engine")
         val SPEECH_LANGUAGE = stringPreferencesKey("speech_language")
@@ -95,6 +101,9 @@ class JarvisPreferences(private val context: Context) {
         val SELECTED_TTS_VOICE = stringPreferencesKey("selected_tts_voice")
         val BATTERY_SAVER_MODE = booleanPreferencesKey("battery_saver_mode")
         val ASSISTANT_ENABLED = booleanPreferencesKey("assistant_enabled")
+        val ALLOW_ONLINE_ANSWERS = booleanPreferencesKey("allow_online_answers")
+        val ASK_BEFORE_USING_INTERNET = booleanPreferencesKey("ask_before_using_internet")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
     }
 
     val settingsFlow: Flow<JarvisSettings> = context.jarvisDataStore.data.map { prefs ->
@@ -126,17 +135,21 @@ class JarvisPreferences(private val context: Context) {
             autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: true,
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
             speakWakeReply = prefs[Keys.SPEAK_WAKE_REPLY] ?: false,
+            quietHomeMode = prefs[Keys.QUIET_HOME_MODE] ?: false,
             wakeWordEngine = engine,
             speechEngine = speechEngine,
             speechLanguage = speechLanguage,
             responseLanguage = responseLanguage,
             porcupineAccessKey = effectiveKey,
             wakeSensitivity = prefs[Keys.WAKE_SENSITIVITY] ?: 0.78f,
-            speechRate = prefs[Keys.SPEECH_RATE] ?: 1.0f,
-            ttsPitch = prefs[Keys.TTS_PITCH] ?: 0.96f,
+            speechRate = prefs[Keys.SPEECH_RATE] ?: 0.95f,
+            ttsPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
             selectedTtsVoiceName = prefs[Keys.SELECTED_TTS_VOICE].orEmpty(),
             batterySaverMode = prefs[Keys.BATTERY_SAVER_MODE] ?: false,
-            assistantEnabled = prefs[Keys.ASSISTANT_ENABLED] ?: false
+            assistantEnabled = prefs[Keys.ASSISTANT_ENABLED] ?: false,
+            allowOnlineAnswers = prefs[Keys.ALLOW_ONLINE_ANSWERS] ?: true,
+            askBeforeUsingInternet = prefs[Keys.ASK_BEFORE_USING_INTERNET] ?: true,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY].orEmpty()
         )
     }
 
@@ -156,6 +169,10 @@ class JarvisPreferences(private val context: Context) {
 
     suspend fun setSpeakWakeReply(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.SPEAK_WAKE_REPLY] = enabled }
+    }
+
+    suspend fun setQuietHomeMode(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.QUIET_HOME_MODE] = enabled }
     }
 
     suspend fun setWakeWordEngine(engine: WakeWordEngineType) {
@@ -200,5 +217,17 @@ class JarvisPreferences(private val context: Context) {
 
     suspend fun setAssistantEnabled(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.ASSISTANT_ENABLED] = enabled }
+    }
+
+    suspend fun setAllowOnlineAnswers(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.ALLOW_ONLINE_ANSWERS] = enabled }
+    }
+
+    suspend fun setAskBeforeUsingInternet(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.ASK_BEFORE_USING_INTERNET] = enabled }
+    }
+
+    suspend fun setGeminiApiKey(key: String) {
+        context.jarvisDataStore.edit { it[Keys.GEMINI_API_KEY] = key.trim() }
     }
 }

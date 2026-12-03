@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.JarvisApplication
 import com.example.data.db.CommandLogEntity
 import com.example.data.db.CustomCommandEntity
+import com.example.data.db.LearnedPhraseEntity
 import com.example.data.prefs.JarvisSettings
 import com.example.data.prefs.ResponseLanguage
 import com.example.data.prefs.SpeechEngineType
@@ -29,8 +30,8 @@ import com.example.voice.AssistantMode
 import com.example.voice.AssistantRuntimeState
 import com.example.voice.JarvisStateHolder
 import com.example.voice.LiveAudioTelemetry
-import com.example.voice.OfflineVoicePipeline
 import com.example.voice.OfflineVoiceOption
+import com.example.voice.OfflineVoicePipeline
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,8 +40,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * Shared ViewModel bridging Compose UI screens with Thia's offline voice pipeline,
- * custom routines, smart app launcher, Room database, Media3 MP3 player, and hardware telemetry.
+ * Shared ViewModel bridging Compose UI screens with Thia's offline-first voice pipeline,
+ * custom routines, learned phrases, hybrid online answers, Room database, Media3 MP3 player,
+ * and hardware telemetry.
  */
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -90,11 +92,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = emptyList()
     )
 
+    val learnedPhrases: StateFlow<List<LearnedPhraseEntity>> = app.learnedPhraseRepository.allLearnedPhrases.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
     val installedApps: StateFlow<List<InstalledApp>> = app.appLauncherManager.installedApps
 
     val availableVoices: StateFlow<List<OfflineVoiceOption>> = app.ttsEngine.availableOfflineVoices
 
-    // Event-driven battery receiver (zero polling loops to conserve battery on entry-level phones)
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             updateBatteryFromIntent(intent)
@@ -211,11 +218,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 val result = app.commandExecutor.handleSpokenText(trimmed)
+                refreshConnectivityStatus()
                 if (result.silentDismiss) {
                     JarvisStateHolder.update {
                         it.copy(
-                            lastAssistantReply = result.spokenResponse,
-                            statusDetail = "Dismissed (\"$trimmed\") • Standing by.",
+                            statusDetail = "Offline standby • Say \"Thia\"",
                             mode = if (it.isServiceRunning) AssistantMode.STANDBY_WAKE_WORD else AssistantMode.OFFLINE
                         )
                     }
@@ -229,7 +236,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         mode = if (it.isServiceRunning) AssistantMode.STANDBY_WAKE_WORD else it.mode
                     )
                 }
-                // Fire reply speech asynchronously so UI & commands stay snappy
                 app.ttsEngine.speakAsync(result.spokenResponse)
             } catch (ce: CancellationException) {
                 throw ce
@@ -306,7 +312,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ==================== CUSTOM COMMANDS / ROUTINES ====================
+    // ==================== CUSTOM COMMANDS & LEARNED PHRASES ====================
 
     fun saveCustomCommand(command: CustomCommandEntity) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -317,6 +323,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteCustomCommand(id: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             app.customCommandRepository.delete(id)
+        }
+    }
+
+    fun deleteLearnedPhrase(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.learnedPhraseRepository.delete(id)
+        }
+    }
+
+    fun clearLearnedPhrases() {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.learnedPhraseRepository.clearAll()
         }
     }
 
@@ -420,6 +438,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setQuietHomeMode(enabled: Boolean) {
+        viewModelScope.launch {
+            app.preferences.setQuietHomeMode(enabled)
+            JarvisForegroundService.reloadSettings(app)
+        }
+    }
+
     fun setWakeWordEngine(engine: WakeWordEngineType) {
         viewModelScope.launch {
             app.preferences.setWakeWordEngine(engine)
@@ -472,6 +497,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun testOfflineVoice(voiceOption: OfflineVoiceOption? = null) {
+        val s = settings.value
+        app.ttsEngine.updateVoiceParams(s.speechRate, s.ttsPitch, voiceOption?.name ?: s.selectedTtsVoiceName)
+        app.ttsEngine.testVoice(voiceOption)
+    }
+
     fun setSpeechRate(rate: Float) {
         viewModelScope.launch {
             app.preferences.setSpeechRate(rate)
@@ -493,6 +524,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             app.preferences.setBatterySaverMode(enabled)
             JarvisForegroundService.reloadSettings(app)
         }
+    }
+
+    fun setAllowOnlineAnswers(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.setAllowOnlineAnswers(enabled) }
+    }
+
+    fun setAskBeforeUsingInternet(enabled: Boolean) {
+        viewModelScope.launch { app.preferences.setAskBeforeUsingInternet(enabled) }
+    }
+
+    fun setGeminiApiKey(key: String) {
+        viewModelScope.launch { app.preferences.setGeminiApiKey(key) }
     }
 
     companion object {

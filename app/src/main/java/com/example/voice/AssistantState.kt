@@ -43,6 +43,7 @@ data class AssistantRuntimeState(
     val isServiceRunning: Boolean = false,
     val isMicActive: Boolean = false,
     val isWakeWordArmed: Boolean = false,
+    val isAdaptiveStrictnessActive: Boolean = false,
     val mode: AssistantMode = AssistantMode.OFFLINE,
     val activeWakeEngineLabel: String = "Vosk Offline Grammar",
     val activeSpeechEngineLabel: String = "Auto Offline (en-IN)",

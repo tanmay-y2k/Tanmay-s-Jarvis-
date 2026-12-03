@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import com.example.data.CustomCommandRepository
+import com.example.data.LearnedPhraseRepository
 import com.example.data.db.JarvisDatabase
 import com.example.data.prefs.JarvisPreferences
 import com.example.music.MediaStoreAudioScanner
@@ -37,6 +38,8 @@ class JarvisApplication : Application() {
         private set
     lateinit var customCommandRepository: CustomCommandRepository
         private set
+    lateinit var learnedPhraseRepository: LearnedPhraseRepository
+        private set
     lateinit var musicController: MusicController
         private set
     lateinit var appLauncherManager: AppLauncherManager
@@ -61,6 +64,7 @@ class JarvisApplication : Application() {
         audioScanner = MediaStoreAudioScanner(this)
         musicRepository = MusicRepository(audioScanner, database.musicDao())
         customCommandRepository = CustomCommandRepository(database.customCommandDao())
+        learnedPhraseRepository = LearnedPhraseRepository(database.learnedPhraseDao())
         musicController = MusicController(this)
         appLauncherManager = AppLauncherManager(this)
         voskModelManager = VoskModelManager(this)
@@ -73,6 +77,7 @@ class JarvisApplication : Application() {
             musicController = musicController,
             appLauncher = appLauncherManager,
             customCommandRepository = customCommandRepository,
+            learnedPhraseRepository = learnedPhraseRepository,
             preferences = preferences,
             conversationEngine = conversationEngine
         )

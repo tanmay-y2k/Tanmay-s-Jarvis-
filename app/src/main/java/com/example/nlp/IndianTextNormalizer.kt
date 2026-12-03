@@ -34,6 +34,7 @@ object IndianTextNormalizer {
         "लोकेशन" to "location",
         "टॉर्च" to "torch",
         "फ्लैशलाइट" to "flashlight",
+        "बत्ती" to "batti",
         "बैटरी" to "battery",
         "टाइम" to "time",
         "समय" to "time",
@@ -48,23 +49,30 @@ object IndianTextNormalizer {
         "अलार्म" to "alarm",
         "टाइमर" to "timer",
         "गाना" to "song",
+        "गीत" to "song",
         "म्यूजिक" to "music",
-        "खोलो" to "open",
-        "खोल दो" to "open",
-        "चालू करो" to "turn on",
-        "ऑन करो" to "on",
-        "बंद करो" to "off",
-        "ऑफ करो" to "off",
-        "कम करो" to "down",
-        "बढ़ाओ" to "up",
-        "बढाओ" to "up",
-        "तेज करो" to "up",
+        "खोलो" to "kholo",
+        "खोल दो" to "kholo",
+        "चालू करो" to "on karo",
+        "ऑन करो" to "on karo",
+        "जलाओ" to "jala",
+        "जला दो" to "jala",
+        "बंद करो" to "band karo",
+        "ऑफ करो" to "off karo",
+        "कम करो" to "kam karo",
+        "घटाओ" to "kam karo",
+        "बढ़ाओ" to "badhao",
+        "बढाओ" to "badhao",
+        "तेज करो" to "badhao",
         "रोको" to "pause",
-        "बजाओ" to "play",
+        "बजाओ" to "bajao",
+        "सुनाओ" to "sunao",
+        "चलाओ" to "chalao",
+        "लगाओ" to "lagao",
         "अगला" to "next",
         "पिछला" to "previous",
-        "लगाओ" to "set",
         "कॉल करो" to "call",
+        "फोन लगाओ" to "call",
         "फोन करो" to "call",
         "स्क्रीन लॉक" to "lock screen",
         "होम स्क्रीन" to "home screen",
@@ -73,14 +81,24 @@ object IndianTextNormalizer {
         "बजे" to "o clock",
         "सुबह" to "am",
         "शाम" to "pm",
-        "रात" to "pm"
+        "रात" to "pm",
+        "क्या" to "kya",
+        "कौन" to "kaun",
+        "कैसे" to "kaise",
+        "कब" to "kab",
+        "कहाँ" to "kahan",
+        "कितना" to "kitna",
+        "बताओ" to "batao",
+        "हां" to "haan",
+        "हाँ" to "haan",
+        "नहीं" to "nahi"
     )
 
     // Common Indian English / Hinglish pronunciation spellings -> canonical tokens
     private val pronunciationReplacements: List<Pair<Regex, String>> = listOf(
-        Regex("\\b(watsapp|whats app|watts app|whatsap|whatsappp)\\b") to "whatsapp",
-        Regex("\\b(u tube|you tube|yutube|youtoob)\\b") to "youtube",
-        Regex("\\b(insta|insta gram)\\b") to "instagram",
+        Regex("\\b(watsapp|whats app|watts app|whatsap|whatsappp|whtsapp)\\b") to "whatsapp",
+        Regex("\\b(u tube|you tube|yutube|youtoob|utube)\\b") to "youtube",
+        Regex("\\b(insta|insta gram|instgram)\\b") to "instagram",
         Regex("\\b(gpay|g pay|googlepay)\\b") to "google pay",
         Regex("\\b(phone pay|phone pe|fonepe)\\b") to "phonepe",
         Regex("\\b(pay tm|patym)\\b") to "paytm",
@@ -88,13 +106,13 @@ object IndianTextNormalizer {
         Regex("\\b(calci|calculater)\\b") to "calculator",
         Regex("\\b(wi fi|wai fai|wyfy)\\b") to "wifi",
         Regex("\\b(blue tooth|blutooth|blututh)\\b") to "bluetooth",
-        Regex("\\b(flash light|fleshlight|tarch|toarch)\\b") to "flashlight",
+        Regex("\\b(flash light|fleshlight|tarch|toarch|torchlight)\\b") to "flashlight",
         Regex("\\b(batry|battry|batery)\\b") to "battery",
         Regex("\\b(valume|vollume|awaz|awaaz)\\b") to "volume",
-        Regex("\\b(britness|brightnes|roshni)\\b") to "brightness",
+        Regex("\\b(britness|brightnes|roshni|chamak)\\b") to "brightness",
         Regex("\\b(gaana|gana|geet)\\b") to "song",
         Regex("\\b(kholo|khol do|khol de|kholna|khol)\\b") to "kholo",
-        Regex("\\b(chalu karo|chalu kar do|chalu kar|jala do|jalao|on kar do|on karo|on kar)\\b") to "on karo",
+        Regex("\\b(chalu karo|chalu kar do|chalu kar|on kar do|on karo|on kar)\\b") to "on karo",
         Regex("\\b(band karo|band kar do|band kar|bujha do|off kar do|off karo|off kar)\\b") to "off karo",
         Regex("\\b(thoda kam karo|kam kar do|kam karo|kam kar|neeche karo|slow karo|dheema karo)\\b") to "kam karo",
         Regex("\\b(thoda badhao|badha do|badhao|tej karo|zyada karo|jyada karo|upar karo|full karo)\\b") to "badhao"
@@ -127,17 +145,26 @@ object IndianTextNormalizer {
     )
 
     private val hindiMarkers = setOf(
-        "kholo", "karo", "kya", "hai", "aaj", "mera", "meri", "kitna", "kitni",
-        "baja", "baje", "kam", "badhao", "thoda", "lagao", "chalu", "band",
-        "kuch", "nahi", "chhodo", "rehnedo", "subah", "shaam", "raat", "gaana",
-        "bajao", "roko", "agla", "pichla", "tarikh", "samay", "jao", "dikhado"
+        "kholo", "karo", "kya", "hai", "hain", "aaj", "mera", "meri", "kitna", "kitni",
+        "baja", "baje", "kam", "badhao", "thoda", "lagao", "chalu", "band", "batti",
+        "jala", "jalao", "sunao", "chalao", "kuch", "nahi", "chhodo", "rehnedo",
+        "subah", "shaam", "raat", "gaana", "bajao", "roko", "agla", "pichla",
+        "tarikh", "samay", "jao", "dikhado", "kaun", "kaise", "kab", "kahan",
+        "kyun", "batao", "bataiye", "haan", "theek", "karna", "chahte"
     )
+
+    /**
+     * Detects whether text contains Devanagari Hindi script.
+     */
+    fun containsDevanagari(rawText: String): Boolean {
+        return rawText.any { it in '\u0900'..'\u097F' }
+    }
 
     /**
      * Detects whether the user spoke Hindi / Hinglish so Thia can match their language naturally.
      */
     fun isHindiOrHinglish(rawText: String): Boolean {
-        if (rawText.any { it in '\u0900'..'\u097F' }) return true
+        if (containsDevanagari(rawText)) return true
         val words = rawText.lowercase()
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .split(Regex("\\s+"))
