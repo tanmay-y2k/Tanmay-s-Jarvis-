@@ -116,6 +116,7 @@ fun SettingsScreen(
     onToggleAllowOnlineAnswers: (Boolean) -> Unit,
     onToggleAskBeforeUsingInternet: (Boolean) -> Unit,
     onSaveGeminiApiKey: (String) -> Unit,
+    onLiteModeChange: (Boolean) -> Unit,
     onBatterySaverChange: (Boolean) -> Unit,
     onAutoStartBootChange: (Boolean) -> Unit,
     onImportCustomPpn: (Uri) -> Unit,
@@ -683,6 +684,25 @@ fun SettingsScreen(
                     onClick = onOpenLearnedPhrases,
                     testTag = "open_learned_phrases_row"
                 )
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(22.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Lite Mode (Smooth UI for Low-End Phones)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text(
+                            "Uses a low-FPS orb animation, caps live UI audio updates to ~10/sec, and pauses animations when screen is off.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.liteMode,
+                        onCheckedChange = onLiteModeChange,
+                        colors = SwitchDefaults.colors(checkedThumbColor = VoidObsidian, checkedTrackColor = ArcCyan),
+                        modifier = Modifier.testTag("lite_mode_switch")
+                    )
+                }
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.BatterySaver, contentDescription = null, tint = PulseEmerald, modifier = Modifier.size(22.dp))

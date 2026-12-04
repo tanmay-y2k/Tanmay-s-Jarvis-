@@ -9,6 +9,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
 import com.example.data.prefs.SpeechLanguage
+import com.example.nlp.RecognitionCandidate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -22,6 +23,8 @@ import kotlin.coroutines.resume
  * Performance optimizations:
  * - Pre-creates and keeps a warm [SpeechRecognizer] instance on the Main thread via [warmUp]
  *   so there is no cold binder startup delay after the wake word fires.
+ * - Reads ALL N-best candidates from [SpeechRecognizer.RESULTS_RECOGNITION] paired with
+ *   [SpeechRecognizer.CONFIDENCE_SCORES] for downstream multi-candidate auto-correction.
  * - Uses shorter end-of-speech silence windows (700–850 ms) for snappy command execution.
  * - Fast-paths "nothing" / "kuch nahi" dismissal immediately on partial results.
  */
@@ -82,8 +85,7 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
     }
 
     /**
-     * Captures one utterance on Android's Main thread using the pre-warmed SpeechRecognizer,
-     * streaming live RMS amplitude and partial transcripts back to the HUD.
+     * Convenience wrapper returning the top transcript string.
      */
     suspend fun listenOnce(
         language: SpeechLanguage,
@@ -91,15 +93,31 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
         onAmplitude: (Float) -> Unit,
         onPartialTranscript: (String) -> Unit
     ): String {
-        if (!isAvailable()) return ""
+        return listenOnceCandidates(language, timeoutMs, onAmplitude, onPartialTranscript)
+            .firstOrNull()
+            ?.text
+            .orEmpty()
+    }
+
+    /**
+     * Captures one utterance on Android's Main thread using the pre-warmed SpeechRecognizer,
+     * returning ALL N-best recognition candidates with their confidence scores.
+     */
+    suspend fun listenOnceCandidates(
+        language: SpeechLanguage,
+        timeoutMs: Long = 7_500L,
+        onAmplitude: (Float) -> Unit,
+        onPartialTranscript: (String) -> Unit
+    ): List<RecognitionCandidate> {
+        if (!isAvailable()) return emptyList()
 
         return withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.Main.immediate) {
-                suspendCancellableCoroutine<String> { cont ->
+                suspendCancellableCoroutine<List<RecognitionCandidate>> { cont ->
                     var lastPartial = ""
                     var finished = false
 
-                    fun finish(result: String, recreateOnNext: Boolean = false) {
+                    fun finish(result: List<RecognitionCandidate>, recreateOnNext: Boolean = false) {
                         if (finished) return
                         finished = true
                         onAmplitude(0f)
@@ -114,7 +132,7 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
                     try {
                         val recognizer = ensureRecognizerOnMain()
                         if (recognizer == null) {
-                            finish("", recreateOnNext = true)
+                            finish(emptyList(), recreateOnNext = true)
                             return@suspendCancellableCoroutine
                         }
 
@@ -138,13 +156,36 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
                                 val shouldReset = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                                     error == SpeechRecognizer.ERROR_CLIENT ||
                                     error == SpeechRecognizer.ERROR_AUDIO
-                                finish(lastPartial.trim(), recreateOnNext = shouldReset)
+                                val fallback = lastPartial.trim()
+                                val out = if (fallback.isNotEmpty()) {
+                                    listOf(RecognitionCandidate(fallback, 0.60f))
+                                } else {
+                                    emptyList()
+                                }
+                                finish(out, recreateOnNext = shouldReset)
                             }
 
                             override fun onResults(results: Bundle?) {
-                                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                                val best = matches?.firstOrNull()?.trim().orEmpty().ifBlank { lastPartial }
-                                finish(best, recreateOnNext = false)
+                                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                                val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+                                val candidates = buildList {
+                                    val seen = HashSet<String>(matches.size)
+                                    matches.forEachIndexed { idx, raw ->
+                                        val clean = raw.trim()
+                                        if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                                            val rawScore = if (scores != null && idx < scores.size && scores[idx] >= 0f) {
+                                                scores[idx].coerceIn(0.05f, 1.0f)
+                                            } else {
+                                                (0.90f - idx * 0.12f).coerceAtLeast(0.35f)
+                                            }
+                                            add(RecognitionCandidate(clean, rawScore))
+                                        }
+                                    }
+                                    if (isEmpty() && lastPartial.isNotBlank()) {
+                                        add(RecognitionCandidate(lastPartial.trim(), 0.60f))
+                                    }
+                                }
+                                finish(candidates, recreateOnNext = false)
                             }
 
                             override fun onPartialResults(partialResults: Bundle?) {
@@ -159,7 +200,7 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
                                     val lower = partial.lowercase()
                                     if (lower == "nothing" || lower == "kuch nahi" || lower == "never mind") {
                                         runCatching { recognizer.cancel() }
-                                        finish(partial, recreateOnNext = false)
+                                        finish(listOf(RecognitionCandidate(partial, 0.95f)), recreateOnNext = false)
                                     }
                                 }
                             }
@@ -173,7 +214,7 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.bcp47)
                             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
                         }
@@ -186,7 +227,7 @@ class AndroidOfflineSpeechRecognizer(private val context: Context) {
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to start Android offline SpeechRecognizer", e)
-                        finish("", recreateOnNext = true)
+                        finish(emptyList(), recreateOnNext = true)
                     }
                 }
             }

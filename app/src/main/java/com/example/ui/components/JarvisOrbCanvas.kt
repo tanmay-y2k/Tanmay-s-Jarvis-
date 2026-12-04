@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -30,7 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,39 +69,69 @@ import com.example.ui.theme.PulseEmerald
 import com.example.ui.theme.SignalCoral
 import com.example.ui.theme.TextMuted
 import com.example.voice.AssistantMode
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Tracks whether the host Activity/screen is currently in [Lifecycle.State.RESUMED]
- * so backgrounded or screen-off sessions pause infinite Canvas animations completely (0% GPU/CPU).
+ * Tracks BOTH [Lifecycle.State.RESUMED] AND [PowerManager.isInteractive] so animations
+ * pause completely (0% GPU/CPU) whenever the app is backgrounded OR the screen turns off.
  */
 @Composable
-private fun rememberIsUiResumed(): Boolean {
+private fun rememberIsUiActiveAndScreenOn(): Boolean {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+
     var isResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
-    DisposableEffect(lifecycleOwner) {
+    var isScreenOn by remember(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        mutableStateOf(pm?.isInteractive != false)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, _ ->
             isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            isScreenOn = pm?.isInteractive != false
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+
+        val screenReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> isScreenOn = false
+                    Intent.ACTION_SCREEN_ON -> isScreenOn = true
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching { context.registerReceiver(screenReceiver, filter) }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(screenReceiver) }
+        }
     }
-    return isResumed
+    return isResumed && isScreenOn
 }
 
 /**
  * Ultra-smooth, single-canvas Iron Man-inspired circular listening indicator for THIA.
  *
- * Jank-free optimizations:
+ * Jank-free & low-end (Snapdragon 435) optimizations:
  * - Uses [drawWithCache] to pre-allocate [Brush], [Stroke], bounding boxes, and unit-circle
  *   trigonometric lookup tables once per size/color change (ZERO per-frame object allocations).
- * - Uses fewer ticks (16 normal / 10 battery-saver) and zero heavy blur shaders.
- * - Automatically suspends all infinite animations when the screen is off or app is backgrounded.
+ * - In [liteMode] (ON by default): replaces continuous 60fps infinite transitions with a gentle
+ *   low-FPS (~9-10 fps active / ~2 fps standby) stepped pulse with 8 ticks — same futuristic look,
+ *   dramatically lower GPU/CPU load.
+ * - Suspends all animations automatically when backgrounded OR when the screen is off.
  */
 @Composable
 fun JarvisOrbCanvas(
@@ -102,9 +140,10 @@ fun JarvisOrbCanvas(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     batterySaverMode: Boolean = false,
+    liteMode: Boolean = true,
     size: Dp = 224.dp
 ) {
-    val isResumed = rememberIsUiResumed()
+    val isUiVisible = rememberIsUiActiveAndScreenOn()
 
     val targetColor = when (mode) {
         AssistantMode.STANDBY_WAKE_WORD -> ArcCyan
@@ -118,23 +157,46 @@ fun JarvisOrbCanvas(
 
     val coreColor by animateColorAsState(
         targetValue = targetColor,
-        animationSpec = tween(280),
+        animationSpec = tween(if (liteMode) 180 else 280),
         label = "orbCoreColor"
     )
 
-    val smoothedAmp by animateFloatAsState(
-        targetValue = if (isResumed) amplitude.coerceIn(0f, 1f) else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
-        label = "orbAmplitude"
-    )
+    val clampedAmp = if (isUiVisible) amplitude.coerceIn(0f, 1f) else 0f
+    val smoothedAmp: Float = if (liteMode) {
+        clampedAmp
+    } else {
+        val anim by animateFloatAsState(
+            targetValue = clampedAmp,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+            label = "orbAmplitude"
+        )
+        anim
+    }
 
     val isActive = mode != AssistantMode.OFFLINE && mode != AssistantMode.PAUSED
-    val shouldAnimate = isActive && isResumed
+    val shouldAnimate = isActive && isUiVisible
 
     val outerAngle: Float
     val innerAngle: Float
     val breath: Float
-    if (shouldAnimate) {
+    if (shouldAnimate && liteMode) {
+        // Low-FPS stepped animation (~9 fps while active listening/speaking, calm ~2.5 fps in standby)
+        var stepPhase by remember { mutableFloatStateOf(0f) }
+        val isHighActivity = mode == AssistantMode.LISTENING_COMMAND ||
+            mode == AssistantMode.SPEAKING ||
+            mode == AssistantMode.PROCESSING
+        LaunchedEffect(mode, isHighActivity) {
+            val tickMs = if (isHighActivity) 110L else 380L
+            val delta = if (isHighActivity) 0.24f else 0.18f
+            while (true) {
+                delay(tickMs)
+                stepPhase = (stepPhase + delta) % (2f * PI.toFloat())
+            }
+        }
+        outerAngle = if (isHighActivity) (stepPhase * 57.3f) % 360f else 0f
+        innerAngle = if (isHighActivity) (360f - (stepPhase * 38f) % 360f) else 0f
+        breath = 1.0f + sin(stepPhase) * 0.035f
+    } else if (shouldAnimate) {
         val infinite = rememberInfiniteTransition(label = "thiaOrbMotion")
         val outerAnim by infinite.animateFloat(
             initialValue = 0f,
@@ -178,7 +240,11 @@ fun JarvisOrbCanvas(
         breath = 1.0f
     }
 
-    val tickCount = if (batterySaverMode) 10 else 16
+    val tickCount = when {
+        liteMode -> 8
+        batterySaverMode -> 10
+        else -> 16
+    }
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
@@ -227,7 +293,6 @@ fun JarvisOrbCanvas(
                     val coreOutlineStroke = Stroke(width = 1.8.dp.toPx())
                     val tickStrokePx = 2.2.dp.toPx()
 
-                    // Precompute unit circle coordinates once per cache invalidation (zero trig in draw loop)
                     val cosTable = FloatArray(tickCount)
                     val sinTable = FloatArray(tickCount)
                     val stepRad = (2.0 * PI) / tickCount
@@ -237,7 +302,6 @@ fun JarvisOrbCanvas(
                         sinTable[i] = sin(angle).toFloat()
                     }
 
-                    // Cached brushes (no per-frame Brush.radialGradient allocations!)
                     val ambientBrush = Brush.radialGradient(
                         colors = listOf(
                             coreColor.copy(alpha = if (isActive) 0.32f else 0.08f),
@@ -271,7 +335,7 @@ fun JarvisOrbCanvas(
                             center = center
                         )
 
-                        // 2. Outer rotating HUD arcs
+                        // 2. Outer HUD arcs
                         for (i in 0 until 3) {
                             drawArc(
                                 color = outerArcColor,
@@ -284,7 +348,7 @@ fun JarvisOrbCanvas(
                             )
                         }
 
-                        // 3. Counter-rotating inner precision ring
+                        // 3. Inner precision ring
                         for (i in 0 until 4) {
                             drawArc(
                                 color = innerArcColor,
@@ -297,7 +361,7 @@ fun JarvisOrbCanvas(
                             )
                         }
 
-                        // 4. Lightweight precomputed radial ticks (no per-frame trig allocations)
+                        // 4. Lightweight precomputed radial ticks
                         val dynamicEnergy = when (mode) {
                             AssistantMode.LISTENING_COMMAND -> 0.28f + (smoothedAmp * 0.72f)
                             AssistantMode.SPEAKING -> 0.36f + ((breath - 0.96f) * 3.5f)
@@ -308,7 +372,11 @@ fun JarvisOrbCanvas(
                         val waveOffset = outerAngle * 0.045f
 
                         for (i in 0 until tickCount) {
-                            val harmonic = (sin(i * 0.9f + waveOffset) + 1f) * 0.5f
+                            val harmonic = if (liteMode) {
+                                if (i % 2 == 0) 0.9f else 0.55f
+                            } else {
+                                (sin(i * 0.9f + waveOffset) + 1f) * 0.5f
+                            }
                             val spikeLen = maxSpike * dynamicEnergy * (0.45f + 0.55f * harmonic)
                             val c = cosTable[i]
                             val s = sinTable[i]
@@ -369,16 +437,18 @@ fun JarvisOrbCanvas(
 
 /**
  * Lightweight, allocation-free horizontal audio waveform bar visualizer.
- * Suspends animation automatically when the app is backgrounded or screen is off.
+ * Suspends animation automatically when the app is backgrounded or screen is off,
+ * and drops to stepped ~9 FPS updates in [liteMode].
  */
 @Composable
 fun AudioWaveformBar(
     mode: AssistantMode,
     amplitude: Float,
     batterySaverMode: Boolean = false,
+    liteMode: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val isResumed = rememberIsUiResumed()
+    val isUiVisible = rememberIsUiActiveAndScreenOn()
 
     val barColor = when (mode) {
         AssistantMode.LISTENING_COMMAND -> ArcCyan
@@ -388,13 +458,22 @@ fun AudioWaveformBar(
         else -> TextMuted.copy(alpha = 0.35f)
     }
 
-    val isAnimating = isResumed && (
+    val isAnimating = isUiVisible && (
         mode == AssistantMode.LISTENING_COMMAND ||
             mode == AssistantMode.SPEAKING ||
             mode == AssistantMode.PROCESSING
         )
 
-    val phase: Float = if (isAnimating) {
+    val phase: Float = if (isAnimating && liteMode) {
+        var stepped by remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(mode) {
+            while (true) {
+                delay(110L)
+                stepped = (stepped + 0.65f) % (2f * PI.toFloat())
+            }
+        }
+        stepped
+    } else if (isAnimating) {
         val infinite = rememberInfiniteTransition(label = "waveformPhase")
         val anim by infinite.animateFloat(
             initialValue = 0f,
@@ -410,7 +489,11 @@ fun AudioWaveformBar(
         0f
     }
 
-    val barCount = if (batterySaverMode) 11 else 15
+    val barCount = when {
+        liteMode -> 9
+        batterySaverMode -> 11
+        else -> 15
+    }
 
     Spacer(
         modifier = modifier

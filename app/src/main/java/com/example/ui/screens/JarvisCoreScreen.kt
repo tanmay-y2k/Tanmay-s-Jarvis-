@@ -104,6 +104,7 @@ fun JarvisCoreScreen(
     assistantState: AssistantRuntimeState,
     liveAudioFlow: StateFlow<LiveAudioTelemetry>,
     batterySaverMode: Boolean,
+    liteMode: Boolean,
     wakeWordEnabled: Boolean,
     playbackState: PlaybackUiState,
     recentLogs: List<CommandLogEntity>,
@@ -278,6 +279,7 @@ fun JarvisCoreScreen(
             mode = assistantState.mode,
             liveAudioFlow = liveAudioFlow,
             batterySaverMode = batterySaverMode,
+            liteMode = liteMode,
             onTapOrb = onTapOrb
         )
 
@@ -617,6 +619,7 @@ private fun OrbAndWaveformSection(
     mode: AssistantMode,
     liveAudioFlow: StateFlow<LiveAudioTelemetry>,
     batterySaverMode: Boolean,
+    liteMode: Boolean,
     onTapOrb: () -> Unit
 ) {
     val liveAudio by liveAudioFlow.collectAsStateWithLifecycle()
@@ -625,6 +628,7 @@ private fun OrbAndWaveformSection(
             mode = mode,
             amplitude = liveAudio.audioAmplitude,
             batterySaverMode = batterySaverMode,
+            liteMode = liteMode,
             onClick = onTapOrb,
             size = 224.dp
         )
@@ -633,6 +637,7 @@ private fun OrbAndWaveformSection(
             mode = mode,
             amplitude = liveAudio.audioAmplitude,
             batterySaverMode = batterySaverMode,
+            liteMode = liteMode,
             modifier = Modifier.padding(horizontal = 24.dp)
         )
     }

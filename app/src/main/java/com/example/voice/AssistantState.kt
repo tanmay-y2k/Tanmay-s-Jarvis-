@@ -65,7 +65,11 @@ data class AssistantRuntimeState(
  * and the Jetpack Compose UI layer.
  */
 object JarvisStateHolder {
-    private const val UI_THROTTLE_MS = 66L // ~15 FPS max for audio amplitude & partial transcripts
+    private const val LITE_UI_THROTTLE_MS = 100L // ~10 updates/sec in Lite mode for Snapdragon 435
+    private const val NORMAL_UI_THROTTLE_MS = 66L // ~15 updates/sec max when Lite mode is off
+
+    @Volatile
+    private var uiThrottleMs: Long = LITE_UI_THROTTLE_MS
 
     private val _state = MutableStateFlow(AssistantRuntimeState())
     val state: StateFlow<AssistantRuntimeState> = _state.asStateFlow()
@@ -76,12 +80,17 @@ object JarvisStateHolder {
     private val lastAmpEmitMs = AtomicLong(0L)
     private val lastPartialEmitMs = AtomicLong(0L)
 
+    fun setLiteMode(enabled: Boolean) {
+        uiThrottleMs = if (enabled) LITE_UI_THROTTLE_MS else NORMAL_UI_THROTTLE_MS
+    }
+
     fun update(transform: (AssistantRuntimeState) -> AssistantRuntimeState) {
         _state.update(transform)
     }
 
     /**
-     * Emits microphone amplitude to the UI at most ~15 times/sec (always passes 0f immediately).
+     * Emits microphone amplitude to the UI at most ~10/sec in Lite mode (~15/sec otherwise).
+     * Always passes 0f immediately.
      */
     fun updateAmplitude(amplitude: Float) {
         val clamped = amplitude.coerceIn(0f, 1f)
@@ -94,13 +103,13 @@ object JarvisStateHolder {
             return
         }
         val prev = lastAmpEmitMs.get()
-        if (now - prev >= UI_THROTTLE_MS && lastAmpEmitMs.compareAndSet(prev, now)) {
+        if (now - prev >= uiThrottleMs && lastAmpEmitMs.compareAndSet(prev, now)) {
             _liveAudio.update { it.copy(audioAmplitude = clamped) }
         }
     }
 
     /**
-     * Emits live partial speech transcripts at most ~15 times/sec (always passes blank clears immediately).
+     * Emits live partial speech transcripts at most ~10/sec in Lite mode (always passes blank clears immediately).
      */
     fun updatePartialTranscript(partial: String) {
         val now = SystemClock.elapsedRealtime()
@@ -112,7 +121,7 @@ object JarvisStateHolder {
             return
         }
         val prev = lastPartialEmitMs.get()
-        if (now - prev >= UI_THROTTLE_MS && lastPartialEmitMs.compareAndSet(prev, now)) {
+        if (now - prev >= uiThrottleMs && lastPartialEmitMs.compareAndSet(prev, now)) {
             if (_liveAudio.value.partialTranscript != partial) {
                 _liveAudio.update { it.copy(partialTranscript = partial) }
             }

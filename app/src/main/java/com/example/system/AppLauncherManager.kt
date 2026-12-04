@@ -8,10 +8,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import com.example.nlp.FuzzyMatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -65,6 +68,8 @@ class AppLauncherManager(private val context: Context) {
         "files" to listOf("file manager", "my files")
     )
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             val action = intent?.action ?: return
@@ -72,14 +77,20 @@ class AppLauncherManager(private val context: Context) {
                 action == Intent.ACTION_PACKAGE_REMOVED ||
                 action == Intent.ACTION_PACKAGE_REPLACED
             ) {
-                refreshInstalledAppsSync()
+                ioScope.launch { runCatching { refreshInstalledAppsSync() } }
             }
         }
     }
 
     init {
-        refreshInstalledAppsSync()
+        // Load installed apps off the Main thread so cold start stays snappy on Snapdragon 435
+        ioScope.launch { runCatching { refreshInstalledAppsSync() } }
         registerPackageWatcher()
+    }
+
+    fun trimCache() {
+        // Release cached app list under severe memory pressure; findMatchingApp reloads lazily if needed
+        _installedApps.value = emptyList()
     }
 
     private fun registerPackageWatcher() {

@@ -39,6 +39,12 @@ class LearnedPhraseRepository(private val dao: LearnedPhraseDao) {
                 createdAt = System.currentTimeMillis()
             )
         )
+        // Enforce hard cap (max 300 aliases) so Room stays tiny on 3 GB RAM devices
+        dao.trimToMaxCount(MAX_LEARNED_ALIASES)
+    }
+
+    suspend fun getAllPhrasesOnce(): List<LearnedPhraseEntity> = withContext(Dispatchers.IO) {
+        runCatching { dao.getAllOnce() }.getOrDefault(emptyList())
     }
 
     /**
@@ -77,5 +83,9 @@ class LearnedPhraseRepository(private val dao: LearnedPhraseDao) {
         return IndianTextNormalizer.normalize(text)
             .replace(Regex("^(hey\\s+thia|ok\\s+thia|hi\\s+thia|hello\\s+thia|thia|thea|tia)[,\\s]*"), "")
             .trim()
+    }
+
+    companion object {
+        const val MAX_LEARNED_ALIASES = 300
     }
 }

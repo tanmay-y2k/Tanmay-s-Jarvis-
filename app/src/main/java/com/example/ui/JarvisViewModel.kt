@@ -158,6 +158,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             val currentSettings = app.preferences.getSettingsOnce()
             OfflineVoicePipeline.setLiveSensitivity(currentSettings.wakeSensitivity)
+            JarvisStateHolder.setLiteMode(currentSettings.liteMode)
             val dir = app.voskModelManager.ensureModelReady(currentSettings.speechLanguage)
             val ppn = app.wakeWordModelManager.ensureCustomPpnReady()
             JarvisStateHolder.update {
@@ -516,6 +517,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             app.preferences.setTtsPitch(pitch)
             val s = settings.value
             app.ttsEngine.updateVoiceParams(s.speechRate, pitch, s.selectedTtsVoiceName)
+        }
+    }
+
+    fun setLiteMode(enabled: Boolean) {
+        JarvisStateHolder.setLiteMode(enabled)
+        viewModelScope.launch {
+            app.preferences.setLiteMode(enabled)
         }
     }
 

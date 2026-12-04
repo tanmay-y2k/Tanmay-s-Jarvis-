@@ -13,6 +13,7 @@ import com.example.data.prefs.JarvisSettings
 import com.example.data.prefs.SpeechEngineType
 import com.example.data.prefs.SpeechLanguage
 import com.example.data.prefs.WakeWordEngineType
+import com.example.nlp.RecognitionCandidate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -34,19 +35,21 @@ import kotlin.math.sqrt
 data class WakeAndCommandResult(
     val wakeDetected: Boolean,
     val commandText: String = "",
+    val candidates: List<RecognitionCandidate> = emptyList(),
     val usedSingleStream: Boolean = false
 )
 
 /**
  * 100% offline-first, low-latency audio & voice recognition pipeline for THIA.
  *
- * Preserves the ultra-fast wake-to-command path:
- * - Pre-warms BOTH Vosk recognizers ([warmWakeRecognizer] and [warmCommandRecognizer]) plus
- *   [AndroidOfflineSpeechRecognizer], reusing them via `.reset()` between commands.
+ * Preserves the ultra-fast wake-to-command path while adding low-RAM accuracy upgrades:
+ * - Pre-warms ONE shared Vosk [Model] plus reusable [warmWakeRecognizer] and [warmCommandRecognizer]
+ *   (with `setMaxAlternatives(3)` for N-best command hypotheses) and [AndroidOfflineSpeechRecognizer].
  * - Keeps ONE continuous [AudioRecord] stream across wake detection -> command capture with 0 ms mic gap.
- * - Uses [WakeIsolationFilter] so family conversations don't falsely trigger "Thia" (pre-wake pause,
- *   partial/final consistency, quiet home mode, and 3-in-10-min adaptive strictness) without hurting whispers.
- * - Ends command capture after ~800 ms post-speech silence, or returns quietly after ~3s if nothing is spoken.
+ * - Zero per-frame heap allocations in the wake-word loop (reuses buffers, skips `JSONObject` parsing
+ *   whenever Vosk's partial JSON string is unchanged, uses integer RMS math).
+ * - Keeps a compact ~4-second command PCM ring buffer (128 KB) in memory ONLY for fallback
+ *   second-pass grammar recognition when first-pass parsing produces LOW confidence.
  */
 class OfflineVoicePipeline(
     private val context: Context,
@@ -76,6 +79,12 @@ class OfflineVoicePipeline(
     private var lastWakeTimestampMs: Long = 0L
 
     private var smoothedGain: Float = 1.0f
+
+    // Reusable 4-second PCM ring buffer (~128 KB) for fallback second-pass grammar recognition
+    private val ringLock = Any()
+    private var commandRingBuffer: ShortArray? = null
+    private var ringWritePos: Int = 0
+    private var ringSampleCount: Int = 0
 
     fun hasRecordAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -124,7 +133,10 @@ class OfflineVoicePipeline(
             voskModel = loaded
             loadedModelPath = modelDir.absolutePath
             warmWakeRecognizer = Recognizer(loaded, SAMPLE_RATE.toFloat(), WakeWordMatcher.VOSK_WAKE_GRAMMAR)
-            warmCommandRecognizer = Recognizer(loaded, SAMPLE_RATE.toFloat())
+            warmCommandRecognizer = Recognizer(loaded, SAMPLE_RATE.toFloat()).apply {
+                // Enable N-best alternatives (max 3) for multi-candidate scoring at negligible cost
+                runCatching { setMaxAlternatives(3) }
+            }
             Log.i(TAG, "Loaded & pre-warmed Vosk model + recognizers from ${modelDir.absolutePath}")
             true
         }.getOrElse { err ->
@@ -243,7 +255,8 @@ class OfflineVoicePipeline(
 
     /**
      * Single continuous AudioRecord stream: listens for an isolated "Thia" utterance via [WakeIsolationFilter]
-     * (with whisper AGC in normal mode), then hands the open mic stream directly to [captureCommandFromLiveStream].
+     * (zero per-frame JSON allocations while idle), then hands the open mic stream directly to
+     * [captureCommandFromLiveStream].
      */
     private suspend fun awaitVoskContinuousWakeAndCommand(
         defaultSensitivity: Float,
@@ -267,6 +280,9 @@ class OfflineVoicePipeline(
             wakeIsolationFilter.resetAudioWindow()
             smoothedGain = 1.0f
 
+            var lastPartialJson = ""
+            var lastPartialText = ""
+
             try {
                 JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
                 audioRecord.startRecording()
@@ -280,10 +296,8 @@ class OfflineVoicePipeline(
                     val rawRms = computeRawRms(rawBuffer, read)
                     onAmplitude(rawRmsToUiAmplitude(rawRms) * 0.45f)
 
-                    // Track pre-wake silence vs continuous conversation chatter
                     wakeIsolationFilter.onAudioEnergyFrame(rawRms, quietHomeMode)
 
-                    // Only skip digital-zero floor at very low sensitivity; whispers always pass in normal mode!
                     val noiseFloor = noiseFloorForSensitivity(sensitivity, quietHomeMode)
                     if (rawRms < noiseFloor) continue
 
@@ -291,12 +305,21 @@ class OfflineVoicePipeline(
 
                     val isFinal = wakeRec.acceptWaveForm(gainBuffer, read)
                     val text = if (isFinal) {
+                        lastPartialJson = ""
+                        lastPartialText = ""
                         extractJsonField(wakeRec.result, "text")
                     } else {
-                        extractJsonField(wakeRec.partialResult, "partial")
+                        val partialJson = wakeRec.partialResult
+                        if (partialJson == lastPartialJson) {
+                            lastPartialText
+                        } else {
+                            lastPartialJson = partialJson
+                            lastPartialText = extractJsonField(partialJson, "partial")
+                            lastPartialText
+                        }
                     }
 
-                    if (wakeIsolationFilter.evaluateTranscript(
+                    if (text.isNotEmpty() && wakeIsolationFilter.evaluateTranscript(
                             text = text,
                             isFinal = isFinal,
                             baseSensitivity = sensitivity,
@@ -320,7 +343,7 @@ class OfflineVoicePipeline(
 
                 onWakeDetected()
 
-                val spoken = captureCommandFromLiveStream(
+                val candidates = captureCommandFromLiveStream(
                     audioRecord = audioRecord,
                     cmdRec = cmdRec,
                     rawBuffer = rawBuffer,
@@ -332,7 +355,8 @@ class OfflineVoicePipeline(
 
                 WakeAndCommandResult(
                     wakeDetected = true,
-                    commandText = spoken,
+                    commandText = candidates.firstOrNull()?.text.orEmpty(),
+                    candidates = candidates,
                     usedSingleStream = true
                 )
             } catch (ce: CancellationException) {
@@ -363,6 +387,9 @@ class OfflineVoicePipeline(
             wakeIsolationFilter.resetAudioWindow()
             smoothedGain = 1.0f
 
+            var lastPartialJson = ""
+            var lastPartialText = ""
+
             try {
                 JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
                 audioRecord.startRecording()
@@ -383,12 +410,21 @@ class OfflineVoicePipeline(
 
                     val isFinal = wakeRec.acceptWaveForm(gainBuffer, read)
                     val text = if (isFinal) {
+                        lastPartialJson = ""
+                        lastPartialText = ""
                         extractJsonField(wakeRec.result, "text")
                     } else {
-                        extractJsonField(wakeRec.partialResult, "partial")
+                        val partialJson = wakeRec.partialResult
+                        if (partialJson == lastPartialJson) {
+                            lastPartialText
+                        } else {
+                            lastPartialJson = partialJson
+                            lastPartialText = extractJsonField(partialJson, "partial")
+                            lastPartialText
+                        }
                     }
 
-                    if (wakeIsolationFilter.evaluateTranscript(
+                    if (text.isNotEmpty() && wakeIsolationFilter.evaluateTranscript(
                             text = text,
                             isFinal = isFinal,
                             baseSensitivity = sensitivity,
@@ -422,7 +458,24 @@ class OfflineVoicePipeline(
         onPartialTranscript: (String) -> Unit,
         onEngineResolved: (String) -> Unit
     ): String {
-        if (!hasRecordAudioPermission()) return ""
+        return listenForCommandCandidates(
+            settings = settings,
+            onAmplitude = onAmplitude,
+            onPartialTranscript = onPartialTranscript,
+            onEngineResolved = onEngineResolved
+        ).firstOrNull()?.text.orEmpty()
+    }
+
+    /**
+     * Captures one command utterance and returns N-best recognition candidates with confidence scores.
+     */
+    suspend fun listenForCommandCandidates(
+        settings: JarvisSettings,
+        onAmplitude: (Float) -> Unit,
+        onPartialTranscript: (String) -> Unit,
+        onEngineResolved: (String) -> Unit
+    ): List<RecognitionCandidate> {
+        if (!hasRecordAudioPermission()) return emptyList()
 
         val useVoskFirst = when (settings.speechEngine) {
             SpeechEngineType.VOSK_OFFLINE -> true
@@ -440,10 +493,11 @@ class OfflineVoicePipeline(
             )
         } else if (androidOfflineStt.isAvailable()) {
             onEngineResolved("Android Offline STT (${settings.speechLanguage.bcp47})")
+            clearCommandRingBuffer()
             micMutex.withLock {
                 JarvisStateHolder.update { it.copy(isMicActive = true) }
                 try {
-                    androidOfflineStt.listenOnce(
+                    androidOfflineStt.listenOnceCandidates(
                         language = settings.speechLanguage,
                         onAmplitude = onAmplitude,
                         onPartialTranscript = onPartialTranscript
@@ -461,7 +515,7 @@ class OfflineVoicePipeline(
                 onPartialTranscript = onPartialTranscript
             )
         } else {
-            ""
+            emptyList()
         }
     }
 
@@ -470,11 +524,11 @@ class OfflineVoicePipeline(
         batterySaverMode: Boolean,
         onAmplitude: (Float) -> Unit,
         onPartialTranscript: (String) -> Unit
-    ): String = micMutex.withLock {
+    ): List<RecognitionCandidate> = micMutex.withLock {
         withContext(Dispatchers.IO) {
-            val cmdRec = warmCommandRecognizer ?: return@withContext ""
+            val cmdRec = warmCommandRecognizer ?: return@withContext emptyList()
             val frameSamples = if (batterySaverMode) BATTERY_SAVER_FRAME_SAMPLES else LOW_LATENCY_FRAME_SAMPLES
-            val audioRecord = createAudioRecord(frameSamples) ?: return@withContext ""
+            val audioRecord = createAudioRecord(frameSamples) ?: return@withContext emptyList()
 
             val rawBuffer = ShortArray(frameSamples)
             val gainBuffer = ShortArray(frameSamples)
@@ -515,17 +569,19 @@ class OfflineVoicePipeline(
         maxDurationMs: Long = COMMAND_MAX_DURATION_MS,
         noSpeechTimeoutMs: Long = COMMAND_NO_SPEECH_TIMEOUT_MS,
         silenceEndMs: Long = COMMAND_SILENCE_END_MS
-    ): String {
+    ): List<RecognitionCandidate> {
+        resetCommandRingBuffer()
+
         val startTime = System.currentTimeMillis()
         var lastSpeechActivityTime = startTime
         var sawAnySpeech = false
         var lastPartial = ""
-        val accumulatedFinals = StringBuilder()
+        var lastPartialJson = ""
+        var capturedCandidates: List<RecognitionCandidate> = emptyList()
 
         while (coroutineContext.isActive) {
             val now = System.currentTimeMillis()
             if (now - startTime >= maxDurationMs) break
-            // Silently return to standby if nothing is spoken for ~3 seconds
             if (!sawAnySpeech && (now - startTime) >= noSpeechTimeoutMs) break
 
             val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
@@ -536,37 +592,41 @@ class OfflineVoicePipeline(
             onAmplitude(rawRmsToUiAmplitude(rawRms))
 
             applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
+            appendToCommandRingBuffer(gainBuffer, read)
 
             if (rawRms > VOICE_ACTIVITY_RMS_THRESHOLD) {
                 lastSpeechActivityTime = now
             }
 
             if (cmdRec.acceptWaveForm(gainBuffer, read)) {
-                val finalized = extractJsonField(cmdRec.result, "text")
-                if (finalized.isNotBlank()) {
-                    if (accumulatedFinals.isNotEmpty()) accumulatedFinals.append(' ')
-                    accumulatedFinals.append(finalized)
+                val finalized = extractVoskCandidates(cmdRec.result)
+                if (finalized.isNotEmpty()) {
+                    capturedCandidates = finalized
                     sawAnySpeech = true
                     lastSpeechActivityTime = now
-                    onPartialTranscript(accumulatedFinals.toString())
+                    onPartialTranscript(finalized.first().text)
                     break
                 }
             } else {
-                val partial = extractJsonField(cmdRec.partialResult, "partial")
-                if (partial.isNotBlank() && partial != lastPartial) {
-                    lastPartial = partial
-                    sawAnySpeech = true
-                    lastSpeechActivityTime = now
-                    val combined = if (accumulatedFinals.isEmpty()) partial else "$accumulatedFinals $partial"
-                    onPartialTranscript(combined)
+                val partialJson = cmdRec.partialResult
+                if (partialJson != lastPartialJson) {
+                    lastPartialJson = partialJson
+                    val partial = extractJsonField(partialJson, "partial")
+                    if (partial.isNotBlank() && partial != lastPartial) {
+                        lastPartial = partial
+                        sawAnySpeech = true
+                        lastSpeechActivityTime = now
+                        onPartialTranscript(partial)
 
-                    val trimmedLower = partial.trim().lowercase()
-                    if (trimmedLower == "nothing" ||
-                        trimmedLower == "kuch nahi" ||
-                        trimmedLower == "never mind" ||
-                        trimmedLower == "nevermind"
-                    ) {
-                        break
+                        val trimmedLower = partial.trim().lowercase()
+                        if (trimmedLower == "nothing" ||
+                            trimmedLower == "kuch nahi" ||
+                            trimmedLower == "never mind" ||
+                            trimmedLower == "nevermind"
+                        ) {
+                            capturedCandidates = listOf(RecognitionCandidate(partial.trim(), 0.95f))
+                            break
+                        }
                     }
                 }
             }
@@ -576,13 +636,129 @@ class OfflineVoicePipeline(
             }
         }
 
-        val tail = extractJsonField(cmdRec.finalResult, "text")
-        if (tail.isNotBlank()) {
-            if (accumulatedFinals.isNotEmpty()) accumulatedFinals.append(' ')
-            accumulatedFinals.append(tail)
+        if (capturedCandidates.isEmpty()) {
+            val tailCandidates = extractVoskCandidates(cmdRec.finalResult)
+            if (tailCandidates.isNotEmpty()) {
+                capturedCandidates = tailCandidates
+            } else if (lastPartial.isNotBlank()) {
+                capturedCandidates = listOf(RecognitionCandidate(lastPartial.trim(), 0.65f))
+            }
         }
         runCatching { cmdRec.reset() }
-        return accumulatedFinals.toString().ifBlank { lastPartial }.trim()
+        return capturedCandidates
+    }
+
+    /**
+     * Fallback second-pass grammar recognition over the last captured command audio (~4s ring buffer).
+     * Shares the ALREADY-LOADED [voskModel] (never loads a second model), creates a temporary
+     * grammar-constrained [Recognizer], runs once, and immediately closes it.
+     */
+    suspend fun runSecondPassGrammarOnLastAudio(grammarJson: String): List<RecognitionCandidate> =
+        withContext(Dispatchers.IO) {
+            val model = voskModel ?: return@withContext emptyList()
+            val pcm = snapshotLastCommandAudio()
+            if (pcm.size < MIN_SECOND_PASS_SAMPLES || grammarJson.isBlank()) {
+                return@withContext emptyList()
+            }
+
+            var grammarRec: Recognizer? = null
+            try {
+                grammarRec = Recognizer(model, SAMPLE_RATE.toFloat(), grammarJson).apply {
+                    runCatching { setMaxAlternatives(3) }
+                }
+                val chunk = ShortArray(SECOND_PASS_CHUNK_SAMPLES)
+                var offset = 0
+                while (offset < pcm.size) {
+                    val len = minOf(chunk.size, pcm.size - offset)
+                    System.arraycopy(pcm, offset, chunk, 0, len)
+                    grammarRec.acceptWaveForm(chunk, len)
+                    offset += len
+                }
+                val rawCandidates = extractVoskCandidates(grammarRec.finalResult)
+                rawCandidates.mapNotNull { cand ->
+                    val cleaned = cand.text
+                        .replace("[unk]", "")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    if (cleaned.length >= 2) cand.copy(text = cleaned) else null
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Second-pass grammar recognition failed safely", t)
+                emptyList()
+            } finally {
+                runCatching { grammarRec?.close() }
+            }
+        }
+
+    private fun resetCommandRingBuffer() {
+        synchronized(ringLock) {
+            if (commandRingBuffer == null) {
+                commandRingBuffer = ShortArray(COMMAND_RING_CAPACITY_SAMPLES)
+            }
+            ringWritePos = 0
+            ringSampleCount = 0
+        }
+    }
+
+    private fun clearCommandRingBuffer() {
+        synchronized(ringLock) {
+            ringWritePos = 0
+            ringSampleCount = 0
+        }
+    }
+
+    private fun appendToCommandRingBuffer(samples: ShortArray, count: Int) {
+        if (count <= 0) return
+        synchronized(ringLock) {
+            val buf = commandRingBuffer ?: return
+            val cap = buf.size
+            if (count >= cap) {
+                System.arraycopy(samples, count - cap, buf, 0, cap)
+                ringWritePos = 0
+                ringSampleCount = cap
+                return
+            }
+            val firstPart = minOf(count, cap - ringWritePos)
+            System.arraycopy(samples, 0, buf, ringWritePos, firstPart)
+            val remaining = count - firstPart
+            if (remaining > 0) {
+                System.arraycopy(samples, firstPart, buf, 0, remaining)
+            }
+            ringWritePos = (ringWritePos + count) % cap
+            ringSampleCount = minOf(cap, ringSampleCount + count)
+        }
+    }
+
+    private fun snapshotLastCommandAudio(): ShortArray {
+        synchronized(ringLock) {
+            val buf = commandRingBuffer ?: return ShortArray(0)
+            val count = ringSampleCount
+            if (count <= 0) return ShortArray(0)
+            val out = ShortArray(count)
+            val cap = buf.size
+            val start = if (count < cap) 0 else ringWritePos
+            val firstPart = minOf(count, cap - start)
+            System.arraycopy(buf, start, out, 0, firstPart)
+            val remaining = count - firstPart
+            if (remaining > 0) {
+                System.arraycopy(buf, 0, out, firstPart, remaining)
+            }
+            return out
+        }
+    }
+
+    /**
+     * Frees non-essential memory buffers (such as the 128 KB ring buffer) on low-memory callbacks
+     * without disturbing the warm Vosk wake/command recognizers.
+     */
+    fun trimMemory() {
+        synchronized(ringLock) {
+            commandRingBuffer = null
+            ringWritePos = 0
+            ringSampleCount = 0
+        }
     }
 
     fun stopActiveCapture() {
@@ -600,6 +776,7 @@ class OfflineVoicePipeline(
 
     fun releaseModel() {
         stopActiveCapture()
+        trimMemory()
         runCatching { warmWakeRecognizer?.close() }
         runCatching { warmCommandRecognizer?.close() }
         runCatching { voskModel?.close() }
@@ -640,12 +817,12 @@ class OfflineVoicePipeline(
 
     private fun computeRawRms(samples: ShortArray, count: Int): Float {
         if (count <= 0) return 0f
-        var sumSq = 0.0
+        var sumSq = 0L
         for (i in 0 until count) {
-            val s = samples[i].toDouble()
+            val s = samples[i].toLong()
             sumSq += s * s
         }
-        return sqrt(sumSq / count).toFloat()
+        return sqrt(sumSq.toDouble() / count).toFloat()
     }
 
     private fun rawRmsToUiAmplitude(rawRms: Float): Float {
@@ -697,6 +874,49 @@ class OfflineVoicePipeline(
         }
     }
 
+    private fun extractVoskCandidates(jsonString: String?): List<RecognitionCandidate> {
+        if (jsonString.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val obj = JSONObject(jsonString)
+            val alts = obj.optJSONArray("alternatives")
+            if (alts != null && alts.length() > 0) {
+                val rawItems = ArrayList<Pair<String, Double>>(alts.length())
+                val seen = HashSet<String>(alts.length())
+                for (i in 0 until alts.length()) {
+                    val item = alts.optJSONObject(i) ?: continue
+                    val text = item.optString("text", "").trim()
+                    if (text.isNotEmpty() && seen.add(text.lowercase())) {
+                        val conf = item.optDouble("confidence", Double.NaN)
+                        rawItems.add(text to conf)
+                    }
+                }
+                if (rawItems.isEmpty()) return@runCatching emptyList()
+
+                val allUnitRange = rawItems.all { !it.second.isNaN() && it.second in 0.0..1.0 }
+                val topScore = rawItems.first().second
+
+                rawItems.mapIndexed { idx, (text, rawConf) ->
+                    val normalizedConf = when {
+                        allUnitRange -> rawConf.toFloat().coerceIn(0.05f, 1.0f)
+                        !rawConf.isNaN() && !topScore.isNaN() && topScore != 0.0 -> {
+                            val ratio = (rawConf / topScore).coerceIn(0.45, 1.0)
+                            (0.90 * ratio - idx * 0.04).toFloat().coerceIn(0.35f, 0.92f)
+                        }
+                        else -> (0.88f - idx * 0.12f).coerceAtLeast(0.40f)
+                    }
+                    RecognitionCandidate(text = text, confidence = normalizedConf)
+                }
+            } else {
+                val text = obj.optString("text", "").trim()
+                if (text.isNotEmpty()) listOf(RecognitionCandidate(text = text, confidence = 0.85f))
+                else emptyList()
+            }
+        }.getOrElse {
+            val fallback = extractJsonField(jsonString, "text")
+            if (fallback.isNotEmpty()) listOf(RecognitionCandidate(fallback, 0.80f)) else emptyList()
+        }
+    }
+
     private fun extractJsonField(jsonString: String?, key: String): String {
         if (jsonString.isNullOrBlank()) return ""
         return runCatching {
@@ -709,6 +929,9 @@ class OfflineVoicePipeline(
         private const val SAMPLE_RATE = 16_000
         private const val LOW_LATENCY_FRAME_SAMPLES = 1024 // 64 ms frames
         private const val BATTERY_SAVER_FRAME_SAMPLES = 2048 // 128 ms frames
+        private const val COMMAND_RING_CAPACITY_SAMPLES = SAMPLE_RATE * 4 // 4 seconds = 64,000 shorts (~128 KB)
+        private const val MIN_SECOND_PASS_SAMPLES = SAMPLE_RATE / 4 // >= 250 ms audio
+        private const val SECOND_PASS_CHUNK_SAMPLES = 2048
         private const val WAKE_COOLDOWN_MS = 600L
         private const val COMMAND_MAX_DURATION_MS = 7_500L
         private const val COMMAND_NO_SPEECH_TIMEOUT_MS = 3_000L // 3 seconds -> silent return to standby

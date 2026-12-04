@@ -24,6 +24,9 @@ interface LearnedPhraseDao {
     @Query("DELETE FROM learned_phrases WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("DELETE FROM learned_phrases WHERE id NOT IN (SELECT id FROM learned_phrases ORDER BY createdAt DESC LIMIT :maxCount)")
+    suspend fun trimToMaxCount(maxCount: Int = 300)
+
     @Query("DELETE FROM learned_phrases")
     suspend fun clearAll()
 }

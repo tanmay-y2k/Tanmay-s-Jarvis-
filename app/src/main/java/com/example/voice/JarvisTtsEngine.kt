@@ -82,25 +82,44 @@ class JarvisTtsEngine(private val context: Context) {
     @Volatile
     private var bestHindiVoice: Voice? = null
 
-    init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val engine = tts
-                if (engine != null) {
-                    val indianEnglish = Locale("en", "IN")
-                    val res = engine.setLanguage(indianEnglish)
-                    if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        engine.setLanguage(Locale.US)
+    @Volatile
+    private var initStarted: Boolean = false
+
+    private val initLock = Any()
+
+    /**
+     * Lazily binds the offline Android TextToSpeech engine so Application.onCreate() never blocks
+     * the Main thread on low-end hardware. Safe to call from any thread.
+     */
+    private fun ensureInitialized() {
+        if (initStarted) return
+        synchronized(initLock) {
+            if (initStarted) return
+            initStarted = true
+            runCatching {
+                tts = TextToSpeech(context.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        val engine = tts
+                        if (engine != null) {
+                            val indianEnglish = Locale("en", "IN")
+                            val res = engine.setLanguage(indianEnglish)
+                            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                engine.setLanguage(Locale.US)
+                            }
+                            loadOfflineVoiceList(engine)
+                            applyPreferredVoiceForSentence(engine, isHindi = false)
+                            engine.setSpeechRate(speechRate)
+                            engine.setPitch(pitch)
+                        }
+                        if (!readyDeferred.isCompleted) readyDeferred.complete(true)
+                    } else {
+                        Log.e(TAG, "Offline TextToSpeech initialization failed with status=$status")
+                        if (!readyDeferred.isCompleted) readyDeferred.complete(false)
                     }
-                    loadOfflineVoiceList(engine)
-                    applyPreferredVoiceForSentence(engine, isHindi = false)
-                    engine.setSpeechRate(speechRate)
-                    engine.setPitch(pitch)
                 }
-                readyDeferred.complete(true)
-            } else {
-                Log.e(TAG, "Offline TextToSpeech initialization failed with status=$status")
-                readyDeferred.complete(false)
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to construct TextToSpeech safely", err)
+                if (!readyDeferred.isCompleted) readyDeferred.complete(false)
             }
         }
     }
@@ -109,6 +128,7 @@ class JarvisTtsEngine(private val context: Context) {
      * Ensures the TTS binder is warm before the first spoken reply.
      */
     suspend fun warmUp(): Boolean {
+        ensureInitialized()
         return withTimeoutOrNull(3_000L) { readyDeferred.await() } ?: false
     }
 
@@ -236,6 +256,7 @@ class JarvisTtsEngine(private val context: Context) {
      */
     suspend fun speakAndAwait(text: String) {
         if (text.isBlank()) return
+        ensureInitialized()
         val isReady = withTimeoutOrNull(4_000L) { readyDeferred.await() } ?: false
         val engine = tts
         if (!isReady || engine == null) return

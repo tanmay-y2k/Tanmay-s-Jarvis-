@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -24,6 +25,7 @@ import com.example.JarvisApplication
 import com.example.MainActivity
 import com.example.R
 import com.example.data.prefs.JarvisSettings
+import com.example.nlp.RecognitionCandidate
 import com.example.voice.AssistantMode
 import com.example.voice.JarvisStateHolder
 import com.example.voice.OfflineVoicePipeline
@@ -201,6 +203,7 @@ class JarvisForegroundService : Service() {
 
             val settings = app.preferences.getSettingsOnce()
             OfflineVoicePipeline.setLiveSensitivity(settings.wakeSensitivity)
+            JarvisStateHolder.setLiteMode(settings.liteMode)
             app.ttsEngine.updateVoiceParams(
                 rate = settings.speechRate,
                 pitchValue = settings.ttsPitch,
@@ -209,6 +212,7 @@ class JarvisForegroundService : Service() {
 
             launch { app.ttsEngine.warmUp() }
             launch { pipeline.warmUpEngines() }
+            launch(Dispatchers.IO) { app.vocabularyManager.ensureWatchersStarted() }
 
             if (settings.batterySaverMode) {
                 releaseCpuWakeLock()
@@ -243,7 +247,7 @@ class JarvisForegroundService : Service() {
                     val shouldSkipWake = manualTriggerRequested
                     manualTriggerRequested = false
 
-                    var capturedInSingleStream: String? = null
+                    var capturedInSingleStream: List<RecognitionCandidate>? = null
 
                     if (!shouldSkipWake) {
                         if (!currentSettings.wakeWordEnabled) {
@@ -304,7 +308,7 @@ class JarvisForegroundService : Service() {
                         }
 
                         if (wakeOutcome.usedSingleStream) {
-                            capturedInSingleStream = wakeOutcome.commandText
+                            capturedInSingleStream = wakeOutcome.candidates
                         } else if (currentSettings.speakWakeReply) {
                             val ack = app.conversationEngine.wakeAck(currentSettings.responseLanguage)
                             JarvisStateHolder.update { it.copy(lastAssistantReply = ack) }
@@ -317,7 +321,7 @@ class JarvisForegroundService : Service() {
                     if (!isActive || isPaused) break
 
                     var continueConversation = if (capturedInSingleStream != null) {
-                        handleCapturedText(capturedInSingleStream, triggeredByWake = !shouldSkipWake)
+                        handleCapturedCandidates(capturedInSingleStream, triggeredByWake = !shouldSkipWake)
                     } else {
                         captureAndExecuteOnce(currentSettings, triggeredByWake = !shouldSkipWake)
                     }
@@ -350,7 +354,7 @@ class JarvisForegroundService : Service() {
             detail = "Listening (${settings.speechLanguage.bcp47}) • Say \"nothing\" to cancel"
         )
 
-        val spokenText = pipeline.listenForCommand(
+        val candidates = pipeline.listenForCommandCandidates(
             settings = settings,
             onAmplitude = { amp -> JarvisStateHolder.updateAmplitude(amp) },
             onPartialTranscript = { partial -> JarvisStateHolder.updatePartialTranscript(partial) },
@@ -359,14 +363,15 @@ class JarvisForegroundService : Service() {
             }
         )
 
-        return handleCapturedText(spokenText, triggeredByWake = triggeredByWake)
+        return handleCapturedCandidates(candidates, triggeredByWake = triggeredByWake)
     }
 
-    private suspend fun handleCapturedText(
-        spokenText: String,
+    private suspend fun handleCapturedCandidates(
+        candidates: List<RecognitionCandidate>,
         triggeredByWake: Boolean
     ): Boolean {
-        if (spokenText.isBlank()) {
+        val valid = candidates.filter { it.text.isNotBlank() }
+        if (valid.isEmpty()) {
             // Silently go back to standby after 3 seconds with NO spoken reply
             if (triggeredByWake) {
                 pipeline.recordFalseOrEmptyWake()
@@ -378,7 +383,12 @@ class JarvisForegroundService : Service() {
             )
             return false
         }
-        return executeTypedOrVoiceText(spokenText, speakReply = true, triggeredByWake = triggeredByWake)
+        return executeRecognitionCandidates(
+            candidates = valid,
+            speakReply = true,
+            triggeredByWake = triggeredByWake,
+            allowSecondPass = true
+        )
     }
 
     private suspend fun executeTypedOrVoiceText(
@@ -386,21 +396,48 @@ class JarvisForegroundService : Service() {
         speakReply: Boolean,
         triggeredByWake: Boolean
     ): Boolean {
+        return executeRecognitionCandidates(
+            candidates = listOf(RecognitionCandidate(text.trim(), 0.92f)),
+            speakReply = speakReply,
+            triggeredByWake = triggeredByWake,
+            allowSecondPass = false
+        )
+    }
+
+    private suspend fun executeRecognitionCandidates(
+        candidates: List<RecognitionCandidate>,
+        speakReply: Boolean,
+        triggeredByWake: Boolean,
+        allowSecondPass: Boolean
+    ): Boolean {
+        val primaryText = candidates.firstOrNull()?.text.orEmpty()
         JarvisStateHolder.resetLiveAudio()
         JarvisStateHolder.update {
-            it.copy(lastFinalTranscript = text)
+            it.copy(lastFinalTranscript = primaryText)
         }
         updateStateAndNotification(
             mode = AssistantMode.PROCESSING,
-            detail = "Processing: \"$text\""
+            detail = "Processing: \"$primaryText\""
         )
 
+        val secondPassCallback: (suspend () -> List<RecognitionCandidate>)? = if (allowSecondPass) {
+            {
+                val grammarJson = app.vocabularyManager.getSecondPassGrammarJson()
+                pipeline.runSecondPassGrammarOnLastAudio(grammarJson)
+            }
+        } else {
+            null
+        }
+
         val result = try {
-            app.commandExecutor.handleSpokenText(text)
+            app.commandExecutor.handleRecognitionCandidates(
+                candidates = candidates,
+                onNeedSecondPassGrammar = secondPassCallback
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.e(TAG, "Command execution failed safely for \"$text\"", t)
+            Log.e(TAG, "Command execution failed safely for \"$primaryText\"", t)
             com.example.system.ExecutionResult(
                 spokenResponse = "Sorry, something went wrong running that command."
             )
@@ -552,6 +589,16 @@ class JarvisForegroundService : Service() {
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { pipeline.trimMemory() }
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            runCatching { app.vocabularyManager.trimCaches() }
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

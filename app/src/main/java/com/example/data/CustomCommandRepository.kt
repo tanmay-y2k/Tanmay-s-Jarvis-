@@ -4,7 +4,9 @@ import com.example.data.db.CustomCommandDao
 import com.example.data.db.CustomCommandEntity
 import com.example.data.db.RoutineToggle
 import com.example.nlp.FuzzyMatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 
 /**
  * Repository managing user-created custom voice commands and routines offline via Room.
@@ -44,6 +46,15 @@ class CustomCommandRepository(private val dao: CustomCommandDao) {
 
     suspend fun delete(id: Long) {
         dao.deleteById(id)
+    }
+
+    /**
+     * Returns all enabled trigger phrases and aliases on [Dispatchers.IO] for vocabulary indexing.
+     */
+    suspend fun getAllTriggersOnce(): List<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            dao.getEnabledOnce().flatMap { it.allTriggers() }
+        }.getOrDefault(emptyList())
     }
 
     /**

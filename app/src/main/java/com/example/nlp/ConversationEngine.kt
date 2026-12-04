@@ -75,6 +75,10 @@ class ConversationEngine {
         return pool[unknownCounter++ % pool.size]
     }
 
+    fun sayAgainReply(hindi: Boolean): String {
+        return if (hindi) "Dobara boliye." else "Please say that again."
+    }
+
     fun confirmMediumActionReply(actionDescription: String, hindi: Boolean): String {
         return if (hindi) {
             "Kya aap $actionDescription karna chahte hain?"

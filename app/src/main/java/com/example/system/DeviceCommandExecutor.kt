@@ -38,7 +38,11 @@ import com.example.nlp.IntentConfidence
 import com.example.nlp.IntentParser
 import com.example.nlp.JarvisIntent
 import com.example.nlp.OnlineKnowledgeClient
+import com.example.nlp.ParsedIntentResult
+import com.example.nlp.RecognitionCandidate
 import com.example.nlp.SettingsTarget
+import com.example.nlp.SpeechAutoCorrector
+import com.example.nlp.VocabularyManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -72,12 +76,12 @@ data class ExecutionResult(
  *
  * Strict execution order (offline commands NEVER wait on network):
  * 1. Immediate accidental-wake dismissal ("nothing", "kuch nahi", "never mind").
- * 2. Active follow-up / disambiguation / learning / Wi-Fi consent state.
- * 3. User Custom Commands & Routines in Room.
- * 4. User-taught Learned Phrases in Room.
- * 5. Local [IntentParser] (HIGH confidence -> immediate; MEDIUM -> short yes/no confirmation).
- * 6. LOW / Unknown -> Question heuristic (`AskAi` via Gemini REST or Wikipedia fallback with connectivity
- *    panel flow) OR optional 3s Gemini JSON intent fallback OR 8+ word casual ignore OR Clarification + Learning.
+ * 2. Active follow-up / disambiguation / retry / Wi-Fi consent state.
+ * 3. Instant candidate-0 fast path (Custom Commands, Learned Phrases, exact HIGH IntentParser match -> 0 extra cost).
+ * 4. Multi-candidate scoring + Indian-English word-level [SpeechAutoCorrector].
+ * 5. Fallback second-pass Vosk grammar recognition on the last 4s audio buffer ONLY when confidence is still LOW.
+ * 6. Confidence handling: HIGH -> run (+ learn auto-corrected alias); MEDIUM -> short confirm (+ learn on yes);
+ *    LOW -> AskAi for questions, silent ignore for 8+ word chatter, or "Dobara boliye." / "Please say that again." ONCE.
  */
 class DeviceCommandExecutor(
     private val context: Context,
@@ -87,7 +91,8 @@ class DeviceCommandExecutor(
     private val customCommandRepository: CustomCommandRepository,
     private val learnedPhraseRepository: LearnedPhraseRepository,
     private val preferences: JarvisPreferences,
-    private val conversationEngine: ConversationEngine = ConversationEngine()
+    private val conversationEngine: ConversationEngine = ConversationEngine(),
+    private val vocabularyManager: VocabularyManager? = null
 ) {
     private sealed class PendingChoice {
         data class Contacts(val entries: List<ContactEntry>) : PendingChoice()
@@ -95,9 +100,14 @@ class DeviceCommandExecutor(
         data class ConfirmIntent(
             val intent: JarvisIntent,
             val canonicalCommand: String,
-            val actionLabel: String
+            val actionLabel: String,
+            val originalMistakenPhrase: String = ""
         ) : PendingChoice()
         data class LearnClarification(val originalUnknownPhrase: String) : PendingChoice()
+        data class RetryAfterLowConfidence(
+            val originalMistakenPhrase: String,
+            val preferHindi: Boolean
+        ) : PendingChoice()
         data class ConfirmOnlineLookup(val question: String, val preferHindi: Boolean) : PendingChoice()
         data class EnableInternetForQuestion(val question: String, val preferHindi: Boolean) : PendingChoice()
     }
@@ -123,6 +133,44 @@ class DeviceCommandExecutor(
     }
 
     suspend fun handleSpokenText(rawText: String): ExecutionResult {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) {
+            return ExecutionResult(spokenResponse = "", silentDismiss = true)
+        }
+        return handleRecognitionCandidates(
+            candidates = listOf(RecognitionCandidate(trimmed, 0.90f)),
+            onNeedSecondPassGrammar = null
+        )
+    }
+
+    /**
+     * Evaluates N-best speech recognition candidates with zero-cost fast-path bypass,
+     * phonetic word auto-correction, and optional second-pass Vosk grammar fallback.
+     */
+    suspend fun handleRecognitionCandidates(
+        candidates: List<RecognitionCandidate>,
+        onNeedSecondPassGrammar: (suspend () -> List<RecognitionCandidate>)? = null
+    ): ExecutionResult {
+        return handleRecognitionCandidatesInternal(
+            candidates = candidates,
+            onNeedSecondPassGrammar = onNeedSecondPassGrammar,
+            allowLowRetry = true
+        )
+    }
+
+    private suspend fun handleRecognitionCandidatesInternal(
+        candidates: List<RecognitionCandidate>,
+        onNeedSecondPassGrammar: (suspend () -> List<RecognitionCandidate>)?,
+        allowLowRetry: Boolean
+    ): ExecutionResult {
+        val validCandidates = candidates
+            .map { it.copy(text = it.text.trim()) }
+            .filter { it.text.isNotEmpty() }
+        if (validCandidates.isEmpty()) {
+            return ExecutionResult(spokenResponse = "", silentDismiss = true)
+        }
+
+        val rawText = validCandidates.first().text
         return try {
             val settings = preferences.getSettingsOnce()
             val useHindi = conversationEngine.shouldUseHindi(rawText, settings.responseLanguage)
@@ -144,31 +192,33 @@ class DeviceCommandExecutor(
                 )
             }
 
-            // 2. Handle active pending follow-ups (confirmations, learning, Wi-Fi consent, contacts, apps)
+            // 2. Handle active pending follow-ups (confirmations, retry, learning, Wi-Fi consent, contacts, apps)
             if (hasPendingConfirmation()) {
                 val activePending = pendingChoice
                 pendingChoice = null
                 return handleActivePending(
                     pending = activePending!!,
+                    candidates = validCandidates,
                     rawText = rawText,
                     parsed = parsedDirect,
                     settings = settings,
-                    useHindi = useHindi
+                    useHindi = useHindi,
+                    onNeedSecondPassGrammar = onNeedSecondPassGrammar
                 )
             }
 
-            // 3. User Custom Commands / Routines in Room (100% offline, instant)
-            val customMatch = runCatching { customCommandRepository.findMatchingCommand(rawText) }.getOrNull()
-            if (customMatch != null) {
-                val result = executeCustomRoutine(customMatch, useHindi)
+            // 3. FAST PATH (ZERO EXTRA COST): Check candidate 0 directly against Custom Commands,
+            // Learned Phrases, and HIGH-confidence IntentParser before touching auto-correction!
+            val directCustomMatch = runCatching { customCommandRepository.findMatchingCommand(rawText) }.getOrNull()
+            if (directCustomMatch != null) {
+                val result = executeCustomRoutine(directCustomMatch, useHindi)
                 runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                 return result
             }
 
-            // 4. User-taught Learned Phrases in Room (100% offline, instant)
-            val learnedMatch = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(rawText) }.getOrNull()
-            if (learnedMatch != null) {
-                val learnedParsed = IntentParser.parseWithConfidence(learnedMatch.canonicalCommand)
+            val directLearnedMatch = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(rawText) }.getOrNull()
+            if (directLearnedMatch != null) {
+                val learnedParsed = IntentParser.parseWithConfidence(directLearnedMatch.canonicalCommand)
                 if (learnedParsed.intent !is JarvisIntent.Unknown) {
                     val result = execute(learnedParsed.intent, useHindi)
                     runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
@@ -176,49 +226,196 @@ class DeviceCommandExecutor(
                 }
             }
 
-            // 5. Offline IntentParser result
-            when (parsedDirect.confidence) {
+            val vocabulary = runCatching {
+                vocabularyManager?.getVocabularyFast() ?: SpeechAutoCorrector.DEFAULT_VOCABULARY
+            }.getOrDefault(SpeechAutoCorrector.DEFAULT_VOCABULARY)
+
+            if (SpeechAutoCorrector.canSkipAutoCorrection(rawText, parsedDirect, vocabulary)) {
+                val result = execute(parsedDirect.intent, useHindi)
+                if (!result.silentDismiss) {
+                    runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                }
+                return result
+            }
+
+            // 4. Multi-candidate scoring + word-level Indian-English phonetic auto-correction
+
+            var bestSelection = runCatching {
+                SpeechAutoCorrector.selectBestCandidate(
+                    candidates = validCandidates,
+                    vocabulary = vocabulary,
+                    expectingConfirmation = false
+                )
+            }.getOrElse {
+                com.example.nlp.CandidateSelectionResult(
+                    rawTranscript = rawText,
+                    correctedTranscript = rawText,
+                    parsed = parsedDirect,
+                    combinedScore = 0.0,
+                    recognitionConfidence = validCandidates.first().confidence,
+                    wasAutoCorrected = false
+                )
+            }
+
+            // Check if any alternate or auto-corrected candidate matches a Custom Command or Learned Phrase
+            if (bestSelection.parsed.confidence != IntentConfidence.HIGH) {
+                val altCheckTexts = buildList {
+                    if (bestSelection.correctedTranscript.isNotBlank() && !bestSelection.correctedTranscript.equals(rawText, true)) {
+                        add(bestSelection.correctedTranscript)
+                    }
+                    validCandidates.drop(1).forEach { cand ->
+                        add(cand.text)
+                        val corrected = SpeechAutoCorrector.autoCorrectTranscript(cand.text, vocabulary)
+                        if (!corrected.equals(cand.text, true)) add(corrected)
+                    }
+                }.distinct()
+
+                for (altText in altCheckTexts) {
+                    val altCustom = runCatching { customCommandRepository.findMatchingCommand(altText) }.getOrNull()
+                    if (altCustom != null) {
+                        val result = executeCustomRoutine(altCustom, useHindi)
+                        saveAutoCorrectedAliasSafe(rawText, altCustom.triggerPhrase, altCustom.triggerPhrase)
+                        runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                        return result
+                    }
+                    val altLearned = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(altText) }.getOrNull()
+                    if (altLearned != null) {
+                        val learnedParsed = IntentParser.parseWithConfidence(altLearned.canonicalCommand)
+                        if (learnedParsed.intent !is JarvisIntent.Unknown) {
+                            val result = execute(learnedParsed.intent, useHindi)
+                            runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                            return result
+                        }
+                    }
+                }
+            }
+
+            // 5. Fallback second-pass grammar recognition ONLY when first pass is still LOW
+            // (never runs on questions or long casual chatter, never blocks fast path)
+            if (bestSelection.parsed.confidence == IntentConfidence.LOW &&
+                onNeedSecondPassGrammar != null &&
+                !IntentParser.looksLikeQuestion(rawText) &&
+                !IntentParser.isLongCasualChatter(rawText)
+            ) {
+                val grammarCandidates = runCatching { onNeedSecondPassGrammar() }.getOrDefault(emptyList())
+                if (grammarCandidates.isNotEmpty()) {
+                    // Check grammar candidates against Custom Commands & Learned Phrases first
+                    for (gCand in grammarCandidates) {
+                        val gCustom = runCatching { customCommandRepository.findMatchingCommand(gCand.text) }.getOrNull()
+                        if (gCustom != null) {
+                            val result = executeCustomRoutine(gCustom, useHindi)
+                            saveAutoCorrectedAliasSafe(rawText, gCustom.triggerPhrase, gCustom.triggerPhrase)
+                            runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                            return result
+                        }
+                        val gLearned = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(gCand.text) }.getOrNull()
+                        if (gLearned != null) {
+                            val learnedParsed = IntentParser.parseWithConfidence(gLearned.canonicalCommand)
+                            if (learnedParsed.intent !is JarvisIntent.Unknown) {
+                                val result = execute(learnedParsed.intent, useHindi)
+                                runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
+                                return result
+                            }
+                        }
+                    }
+
+                    val grammarSelection = runCatching {
+                        SpeechAutoCorrector.selectBestCandidate(
+                            candidates = grammarCandidates,
+                            vocabulary = vocabulary,
+                            expectingConfirmation = false
+                        )
+                    }.getOrNull()
+
+                    if (grammarSelection != null &&
+                        grammarSelection.parsed.intent !is JarvisIntent.Unknown &&
+                        grammarSelection.parsed.confidence != IntentConfidence.LOW
+                    ) {
+                        bestSelection = grammarSelection.copy(
+                            rawTranscript = rawText,
+                            wasAutoCorrected = true
+                        )
+                    }
+                }
+            }
+
+            // 6. Execute based on final confidence tier
+            val finalParsed = bestSelection.parsed
+            val effectiveHindi = conversationEngine.shouldUseHindi(bestSelection.correctedTranscript, settings.responseLanguage)
+            when (finalParsed.confidence) {
                 IntentConfidence.HIGH -> {
-                    val result = execute(parsedDirect.intent, useHindi)
+                    val result = execute(finalParsed.intent, effectiveHindi)
+                    if (bestSelection.wasAutoCorrected && finalParsed.canonicalCommand.isNotBlank()) {
+                        val label = if (effectiveHindi) {
+                            finalParsed.actionSummaryHi.ifBlank { finalParsed.canonicalCommand }
+                        } else {
+                            finalParsed.actionSummaryEn.ifBlank { finalParsed.canonicalCommand }
+                        }
+                        saveAutoCorrectedAliasSafe(rawText, finalParsed.canonicalCommand, label)
+                    }
                     if (!result.silentDismiss) {
                         runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                     }
                     return result
                 }
                 IntentConfidence.MEDIUM -> {
-                    val summary = if (useHindi) {
-                        parsedDirect.actionSummaryHi.ifBlank { parsedDirect.actionSummaryEn }
+                    val summary = if (effectiveHindi) {
+                        finalParsed.actionSummaryHi.ifBlank { finalParsed.actionSummaryEn }
                     } else {
-                        parsedDirect.actionSummaryEn
+                        finalParsed.actionSummaryEn
                     }
                     setPending(
                         PendingChoice.ConfirmIntent(
-                            intent = parsedDirect.intent,
-                            canonicalCommand = parsedDirect.canonicalCommand,
-                            actionLabel = summary
+                            intent = finalParsed.intent,
+                            canonicalCommand = finalParsed.canonicalCommand,
+                            actionLabel = summary,
+                            originalMistakenPhrase = rawText
                         )
                     )
-                    val prompt = conversationEngine.confirmMediumActionReply(summary, useHindi)
+                    val prompt = conversationEngine.confirmMediumActionReply(summary, effectiveHindi)
                     return ExecutionResult(spokenResponse = prompt, expectFollowUp = true)
                 }
                 IntentConfidence.LOW -> {
-                    return handleLowConfidenceInput(rawText, settings, useHindi)
+                    return handleLowConfidenceInput(
+                        rawText = rawText,
+                        settings = settings,
+                        useHindi = useHindi,
+                        allowLowRetry = allowLowRetry
+                    )
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.e(TAG, "Safe catch in handleSpokenText for \"$rawText\"", t)
+            Log.e(TAG, "Safe catch in handleRecognitionCandidates for \"$rawText\"", t)
             ExecutionResult(
                 spokenResponse = "Sorry, I hit an error running that command."
             )
         }
     }
 
+    private suspend fun saveAutoCorrectedAliasSafe(
+        mistakenPhrase: String,
+        canonicalCommand: String,
+        actionLabel: String
+    ) {
+        runCatching {
+            val cleanMistake = mistakenPhrase.trim()
+            if (cleanMistake.length in 3..48 && cleanMistake.split(" ").size <= 5) {
+                learnedPhraseRepository.saveLearnedPhrase(
+                    rawUnknownPhrase = cleanMistake,
+                    canonicalCommand = canonicalCommand,
+                    actionLabel = actionLabel
+                )
+            }
+        }
+    }
+
     private suspend fun handleLowConfidenceInput(
         rawText: String,
         settings: JarvisSettings,
-        useHindi: Boolean
+        useHindi: Boolean,
+        allowLowRetry: Boolean
     ): ExecutionResult {
         // Check if it looks like a real question -> Hybrid AskAi path
         if (IntentParser.looksLikeQuestion(rawText)) {
@@ -258,24 +455,43 @@ class DeviceCommandExecutor(
             }
         }
 
-        // Ask "Aap kya karna chahte hain?" and learn if the next utterance is a clear known command
-        setPending(PendingChoice.LearnClarification(originalUnknownPhrase = rawText), ttlMs = 25_000L)
+        // LOW confidence: ask "Dobara boliye." / "Please say that again." ONCE without repeating
+        // the misheard transcript back as a command.
+        if (allowLowRetry) {
+            setPending(
+                PendingChoice.RetryAfterLowConfidence(
+                    originalMistakenPhrase = rawText,
+                    preferHindi = useHindi
+                ),
+                ttlMs = 15_000L
+            )
+            return ExecutionResult(
+                spokenResponse = conversationEngine.sayAgainReply(useHindi),
+                expectFollowUp = true
+            )
+        }
+
         return ExecutionResult(
-            spokenResponse = conversationEngine.unknownReply(rawText, useHindi),
-            expectFollowUp = true
+            spokenResponse = if (useHindi) "Maaf kijiye, abhi samajh nahi aaya." else "Sorry, I couldn't catch that.",
+            expectFollowUp = false
         )
     }
 
     private suspend fun handleActivePending(
         pending: PendingChoice,
+        candidates: List<RecognitionCandidate>,
         rawText: String,
-        parsed: com.example.nlp.ParsedIntentResult,
+        parsed: ParsedIntentResult,
         settings: JarvisSettings,
-        useHindi: Boolean
+        useHindi: Boolean,
+        onNeedSecondPassGrammar: (suspend () -> List<RecognitionCandidate>)?
     ): ExecutionResult {
+        val anyYes = candidates.any { IntentParser.isYesConfirmation(it.text) }
+        val anyNo = candidates.any { IntentParser.isNoRejection(it.text) }
+
         return when (pending) {
             is PendingChoice.Contacts -> {
-                if (parsed.intent is JarvisIntent.CancelPendingAction || IntentParser.isNoRejection(rawText)) {
+                if (parsed.intent is JarvisIntent.CancelPendingAction || anyNo) {
                     return ExecutionResult(if (useHindi) "Theek hai, call cancel kar diya." else "Okay, call cancelled.")
                 }
                 if (parsed.intent is JarvisIntent.ConfirmSelection) {
@@ -283,12 +499,11 @@ class DeviceCommandExecutor(
                     if (target != null) ExecutionResult(placePhoneCall(target))
                     else ExecutionResult("That choice wasn't valid. Call cancelled.")
                 } else {
-                    // User ignored confirmation and spoke a fresh command -> run cleanly
-                    handleSpokenText(rawText)
+                    handleRecognitionCandidatesInternal(candidates, onNeedSecondPassGrammar, allowLowRetry = false)
                 }
             }
             is PendingChoice.Apps -> {
-                if (parsed.intent is JarvisIntent.CancelPendingAction || IntentParser.isNoRejection(rawText)) {
+                if (parsed.intent is JarvisIntent.CancelPendingAction || anyNo) {
                     return ExecutionResult(if (useHindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
                 }
                 if (parsed.intent is JarvisIntent.ConfirmSelection) {
@@ -301,17 +516,25 @@ class DeviceCommandExecutor(
                         ExecutionResult("That choice wasn't valid. Cancelled.")
                     }
                 } else {
-                    handleSpokenText(rawText)
+                    handleRecognitionCandidatesInternal(candidates, onNeedSecondPassGrammar, allowLowRetry = false)
                 }
             }
             is PendingChoice.ConfirmIntent -> {
                 when {
-                    IntentParser.isYesConfirmation(rawText) -> {
+                    anyYes -> {
                         val result = execute(pending.intent, useHindi)
+                        // User confirmed the MEDIUM match -> save alias so next time it runs immediately!
+                        if (pending.originalMistakenPhrase.isNotBlank() && pending.canonicalCommand.isNotBlank()) {
+                            saveAutoCorrectedAliasSafe(
+                                mistakenPhrase = pending.originalMistakenPhrase,
+                                canonicalCommand = pending.canonicalCommand,
+                                actionLabel = pending.actionLabel
+                            )
+                        }
                         runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                         result
                     }
-                    IntentParser.isNoRejection(rawText) || parsed.intent is JarvisIntent.CancelPendingAction -> {
+                    anyNo || parsed.intent is JarvisIntent.CancelPendingAction -> {
                         ExecutionResult(if (useHindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
                     }
                     parsed.confidence == IntentConfidence.HIGH && parsed.intent !is JarvisIntent.Unknown -> {
@@ -322,12 +545,22 @@ class DeviceCommandExecutor(
                     }
                 }
             }
+            is PendingChoice.RetryAfterLowConfidence -> {
+                if (anyNo || parsed.intent is JarvisIntent.CancelPendingAction) {
+                    return ExecutionResult(if (pending.preferHindi) "Theek hai, chhod diya." else "Okay, never mind.")
+                }
+                // Re-run full candidate + auto-correct + second-pass pipeline WITHOUT looping another retry
+                handleRecognitionCandidatesInternal(
+                    candidates = candidates,
+                    onNeedSecondPassGrammar = onNeedSecondPassGrammar,
+                    allowLowRetry = false
+                )
+            }
             is PendingChoice.LearnClarification -> {
-                if (IntentParser.isNoRejection(rawText) || parsed.intent is JarvisIntent.CancelPendingAction) {
+                if (anyNo || parsed.intent is JarvisIntent.CancelPendingAction) {
                     return ExecutionResult(if (useHindi) "Theek hai, chhod diya." else "Okay, never mind.")
                 }
 
-                // Check custom command match or clear offline intent
                 val customFollowUp = runCatching { customCommandRepository.findMatchingCommand(rawText) }.getOrNull()
                 if (customFollowUp != null) {
                     val exec = executeCustomRoutine(customFollowUp, useHindi)
@@ -366,7 +599,6 @@ class DeviceCommandExecutor(
                     return exec.copy(spokenResponse = combinedReply)
                 }
 
-                // If second response was ALSO a question, answer cleanly instead of dead-ending
                 if (IntentParser.looksLikeQuestion(rawText) && settings.allowOnlineAnswers) {
                     return routeOnlineQuestion(rawText, settings, useHindi)
                 }
@@ -376,13 +608,13 @@ class DeviceCommandExecutor(
                 )
             }
             is PendingChoice.ConfirmOnlineLookup -> {
-                if (IntentParser.isYesConfirmation(rawText)) {
+                if (anyYes) {
                     return executeAskAiNow(pending.question, settings, pending.preferHindi)
                 }
                 ExecutionResult(if (pending.preferHindi) "Theek hai, online check nahi kiya." else "Okay, staying offline.")
             }
             is PendingChoice.EnableInternetForQuestion -> {
-                if (!IntentParser.isYesConfirmation(rawText)) {
+                if (!anyYes) {
                     return ExecutionResult(if (pending.preferHindi) "Theek hai, cancel kar diya." else "Okay, staying offline.")
                 }
 
