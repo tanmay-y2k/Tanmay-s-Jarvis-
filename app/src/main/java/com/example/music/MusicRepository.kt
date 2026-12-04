@@ -53,7 +53,7 @@ class MusicRepository(
      * Rescans device MediaStore on Dispatchers.IO and updates the in-memory song catalog.
      */
     suspend fun refreshSongs(): List<Song> = withContext(Dispatchers.IO) {
-        val scanned = scanner.scanSongs()
+        val scanned = runCatching { scanner.scanSongs() }.getOrDefault(emptyList())
         _allSongs.value = scanned
         scanned
     }
@@ -61,6 +61,18 @@ class MusicRepository(
     suspend fun getAllSongsOrScan(): List<Song> = withContext(Dispatchers.IO) {
         val current = _allSongs.value
         if (current.isNotEmpty()) current else refreshSongs()
+    }
+
+    /**
+     * Releases the in-memory song catalog under severe RAM pressure; the next music command or UI
+     * visit rescans lazily via [getAllSongsOrScan].
+     */
+    fun trimCache() {
+        runCatching {
+            if (_allSongs.value.size > 500) {
+                _allSongs.value = emptyList()
+            }
+        }
     }
 
     suspend fun getLikedSongsOnce(): List<Song> = withContext(Dispatchers.IO) {

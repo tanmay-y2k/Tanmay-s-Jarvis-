@@ -50,6 +50,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.service.JarvisForegroundService
 import com.example.ui.JarvisViewModel
 import com.example.ui.screens.BatteryHelpScreen
+import com.example.ui.screens.CrashLogScreen
 import com.example.ui.screens.CustomCommandsScreen
 import com.example.ui.screens.JarvisCoreScreen
 import com.example.ui.screens.LearnedPhrasesScreen
@@ -75,6 +76,7 @@ private object Routes {
     const val SETTINGS = "settings"
     const val BATTERY_HELP = "battery_help"
     const val LEARNED_PHRASES = "learned_phrases"
+    const val CRASH_LOG = "crash_log"
 }
 
 private data class TopNavItem(
@@ -368,13 +370,15 @@ private fun ThiaRootApp(
                             onToggleAskBeforeUsingInternet = { viewModel.setAskBeforeUsingInternet(it) },
                             onSaveGeminiApiKey = { viewModel.setGeminiApiKey(it) },
                             onLiteModeChange = { viewModel.setLiteMode(it) },
+                            onToggleSafeMusicMode = { viewModel.setSafeMusicMode(it) },
                             onBatterySaverChange = { viewModel.setBatterySaverMode(it) },
                             onAutoStartBootChange = { viewModel.setAutoStartOnBoot(it) },
                             onImportCustomPpn = { viewModel.importCustomThiaPpn(it) },
                             onImportVoskZip = { viewModel.importVoskModelZip(it) },
                             onOpenLearnedPhrases = { navController.navigate(Routes.LEARNED_PHRASES) },
                             onOpenPermissionsWizard = { navController.navigate(Routes.ONBOARDING) },
-                            onOpenBatteryHelp = { navController.navigate(Routes.BATTERY_HELP) }
+                            onOpenBatteryHelp = { navController.navigate(Routes.BATTERY_HELP) },
+                            onOpenCrashLog = { navController.navigate(Routes.CRASH_LOG) }
                         )
                     }
 
@@ -390,6 +394,12 @@ private fun ThiaRootApp(
 
                     composable(Routes.BATTERY_HELP) {
                         BatteryHelpScreen(
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(Routes.CRASH_LOG) {
+                        CrashLogScreen(
                             onBack = { navController.popBackStack() }
                         )
                     }

@@ -220,7 +220,7 @@ class JarvisTtsEngine(private val context: Context) {
                 "Hello! I am Thia, ready to help offline in Indian English."
             }
 
-            audioManager.requestAudioFocus(focusRequest)
+            runCatching { audioManager.requestAudioFocus(focusRequest) }
             try {
                 if (voiceOption != null) {
                     cachedOfflineVoices.firstOrNull { it.name == voiceOption.name }?.let { v ->
@@ -231,7 +231,7 @@ class JarvisTtsEngine(private val context: Context) {
                 }
                 speakSingleUtterance(engine, sampleText)
             } finally {
-                audioManager.abandonAudioFocusRequest(focusRequest)
+                runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
             }
         }
     }
@@ -264,7 +264,7 @@ class JarvisTtsEngine(private val context: Context) {
         val sentences = splitIntoNaturalSentences(text)
         if (sentences.isEmpty()) return
 
-        audioManager.requestAudioFocus(focusRequest)
+        runCatching { audioManager.requestAudioFocus(focusRequest) }
         try {
             sentences.forEachIndexed { idx, sentence ->
                 val isHindiSentence = IndianTextNormalizer.containsDevanagari(sentence) ||
@@ -276,7 +276,7 @@ class JarvisTtsEngine(private val context: Context) {
                 }
             }
         } finally {
-            audioManager.abandonAudioFocusRequest(focusRequest)
+            runCatching { audioManager.abandonAudioFocusRequest(focusRequest) }
         }
     }
 

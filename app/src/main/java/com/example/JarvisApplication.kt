@@ -6,6 +6,7 @@ import com.example.data.CustomCommandRepository
 import com.example.data.LearnedPhraseRepository
 import com.example.data.db.JarvisDatabase
 import com.example.data.prefs.JarvisPreferences
+import com.example.diagnostics.CrashLogger
 import com.example.music.MediaStoreAudioScanner
 import com.example.music.MusicController
 import com.example.music.MusicRepository
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
  *
  * Low-end (3 GB RAM) optimizations:
  * - Zero heavy IO/PackageManager/TTS/vocabulary work on the Main thread inside [onCreate].
+ * - Installs [CrashLogger] first to capture uncaught crashes and Android 11+ exit reasons.
  * - Implements [onTrimMemory] to release non-essential caches gracefully under RAM pressure.
  */
 class JarvisApplication : Application() {
@@ -66,6 +68,7 @@ class JarvisApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogger.install(this)
         JarvisForegroundService.ensureNotificationChannels(this)
 
         database = JarvisDatabase.getInstance(this)
@@ -99,11 +102,31 @@ class JarvisApplication : Application() {
             vocabularyManager = vocabularyManager
         )
 
-        // Defer all non-critical setup (starter routine, Lite mode sync, TTS warm-up, vocab) off Main thread
+        // Wire fatal music playback error callback (after 3 consecutive corrupt tracks) to speak safely
+        musicController.onFatalPlaybackError = {
+            appScope.launch {
+                runCatching {
+                    val settings = preferences.getSettingsOnce()
+                    val hindi = settings.responseLanguage == com.example.data.prefs.ResponseLanguage.HINDI_HINGLISH ||
+                        settings.speechLanguage == com.example.data.prefs.SpeechLanguage.HINDI_IN
+                    val msg = if (hindi) {
+                        "Music nahi baj paya. Audio files kharab ya unsupported lag rahi hain."
+                    } else {
+                        "Couldn't play music. These audio files seem corrupted or unsupported."
+                    }
+                    JarvisStateHolder.update { it.copy(lastAssistantReply = msg) }
+                    ttsEngine.speakAsync(msg)
+                }
+            }
+        }
+
+        // Defer all non-critical setup (exit info, starter routine, Lite/Safe mode sync, TTS warm-up, vocab) off Main thread
         appScope.launch {
+            runCatching { CrashLogger.recordHistoricalExitInfo(this@JarvisApplication) }
             runCatching {
                 val settings = preferences.getSettingsOnce()
                 JarvisStateHolder.setLiteMode(settings.liteMode)
+                musicController.setSafeMusicMode(settings.safeMusicMode)
             }
             runCatching { customCommandRepository.seedStarterRoutineIfEmpty() }
             runCatching { vocabularyManager.ensureWatchersStarted() }
@@ -117,11 +140,14 @@ class JarvisApplication : Application() {
             runCatching {
                 if (::vocabularyManager.isInitialized) vocabularyManager.trimCaches()
                 if (::appLauncherManager.isInitialized) appLauncherManager.trimCache()
+                if (::musicController.isInitialized) musicController.trimMemory()
+                if (::musicRepository.isInitialized) musicRepository.trimCache()
             }
         }
     }
 
     override fun onTerminate() {
+        runCatching { if (::musicController.isInitialized) musicController.release() }
         ttsEngine.shutdown()
         super.onTerminate()
     }

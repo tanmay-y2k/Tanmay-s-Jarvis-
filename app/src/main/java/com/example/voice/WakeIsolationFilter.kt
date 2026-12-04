@@ -67,15 +67,18 @@ class WakeIsolationFilter(
     }
 
     /**
-     * Computes effective wake-word strictness accounting for Quiet Home mode and Adaptive Strictness.
+     * Computes effective wake-word strictness accounting for Quiet Home mode, active music playback,
+     * and Adaptive Strictness.
      */
     fun effectiveSensitivity(
         baseSensitivity: Float,
         quietHomeMode: Boolean,
+        musicPlaying: Boolean = false,
         nowMs: Long = clockMs()
     ): Float {
         var eff = baseSensitivity.coerceIn(0.15f, 0.95f)
         if (quietHomeMode) eff -= 0.22f
+        if (musicPlaying) eff -= 0.18f
         if (isAdaptiveStrictnessActive(nowMs)) eff -= 0.16f
         return eff.coerceIn(0.18f, 0.95f)
     }
@@ -83,16 +86,22 @@ class WakeIsolationFilter(
     /**
      * Updates frame-by-frame acoustic energy tracking (zero allocations, fast O(1)).
      */
-    fun onAudioEnergyFrame(rawRms: Float, quietHomeMode: Boolean, nowMs: Long = clockMs()) {
+    fun onAudioEnergyFrame(
+        rawRms: Float,
+        quietHomeMode: Boolean,
+        musicPlaying: Boolean = false,
+        nowMs: Long = clockMs()
+    ) {
         val dt = (nowMs - lastFrameMs).coerceIn(1L, 500L)
         lastFrameMs = nowMs
 
         val adaptive = isAdaptiveStrictnessActive(nowMs)
-        val requiredPauseMs = if (quietHomeMode || adaptive) STRICT_PRE_PAUSE_MS else NORMAL_PRE_PAUSE_MS
-        val speechThreshold = if (quietHomeMode || adaptive) {
-            max(195f, ambientFloorRms * 2.4f)
-        } else {
-            max(115f, ambientFloorRms * 2.0f)
+        val strict = quietHomeMode || adaptive || musicPlaying
+        val requiredPauseMs = if (strict) STRICT_PRE_PAUSE_MS else NORMAL_PRE_PAUSE_MS
+        val speechThreshold = when {
+            musicPlaying -> max(230f, ambientFloorRms * 2.6f)
+            quietHomeMode || adaptive -> max(195f, ambientFloorRms * 2.4f)
+            else -> max(115f, ambientFloorRms * 2.0f)
         }
 
         if (rawRms < speechThreshold) {
@@ -119,13 +128,14 @@ class WakeIsolationFilter(
      * Evaluates a Vosk partial or final result and returns true ONLY if:
      * 1. It came after a clean pause (not inside continuous family speech),
      * 2. Surrounding transcript has no continuous chatter, and
-     * 3. Wake word appears consistently in 2 consecutive partials (or 3 in strict mode) OR 1 final result.
+     * 3. Wake word appears consistently in 2 consecutive partials (or 3 in strict/music mode) OR 1 final result.
      */
     fun evaluateTranscript(
         text: String,
         isFinal: Boolean,
         baseSensitivity: Float,
         quietHomeMode: Boolean,
+        musicPlaying: Boolean = false,
         nowMs: Long = clockMs()
     ): Boolean {
         if (text.isBlank()) {
@@ -143,14 +153,20 @@ class WakeIsolationFilter(
         }
 
         val adaptive = isAdaptiveStrictnessActive(nowMs)
-        val requiredPauseMs = if (quietHomeMode || adaptive) STRICT_PRE_PAUSE_MS else NORMAL_PRE_PAUSE_MS
+        val strict = quietHomeMode || adaptive || musicPlaying
+        val requiredPauseMs = if (strict) STRICT_PRE_PAUSE_MS else NORMAL_PRE_PAUSE_MS
         val isolatedBurstOk = if (inSpeechBurst) burstHadLeadingPause else (quietAccumMs >= requiredPauseMs)
         if (!isolatedBurstOk) {
             consecutivePartialMatches = 0
             return false
         }
 
-        val effectiveSens = effectiveSensitivity(baseSensitivity, quietHomeMode, nowMs)
+        val effectiveSens = effectiveSensitivity(
+            baseSensitivity = baseSensitivity,
+            quietHomeMode = quietHomeMode,
+            musicPlaying = musicPlaying,
+            nowMs = nowMs
+        )
         val matched = WakeWordMatcher.matches(text, effectiveSens)
         if (!matched) {
             consecutivePartialMatches = 0
@@ -164,7 +180,7 @@ class WakeIsolationFilter(
             return true
         }
 
-        // Partial consistency check: requires >= 2 consecutive partial matches (3 in quiet/adaptive mode)
+        // Partial consistency check: requires >= 2 consecutive partial matches (3 in quiet/adaptive/music mode)
         val sig = text.lowercase().trim()
         if (sig == lastPartialSignature || consecutivePartialMatches > 0) {
             consecutivePartialMatches++
@@ -173,7 +189,7 @@ class WakeIsolationFilter(
         }
         lastPartialSignature = sig
 
-        val neededPartials = if (quietHomeMode || adaptive) 3 else 2
+        val neededPartials = if (strict) 3 else 2
         if (consecutivePartialMatches >= neededPartials) {
             consecutivePartialMatches = 0
             lastPartialSignature = ""

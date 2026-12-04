@@ -27,9 +27,11 @@ import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Psychology
@@ -117,6 +119,7 @@ fun SettingsScreen(
     onToggleAskBeforeUsingInternet: (Boolean) -> Unit,
     onSaveGeminiApiKey: (String) -> Unit,
     onLiteModeChange: (Boolean) -> Unit,
+    onToggleSafeMusicMode: (Boolean) -> Unit,
     onBatterySaverChange: (Boolean) -> Unit,
     onAutoStartBootChange: (Boolean) -> Unit,
     onImportCustomPpn: (Uri) -> Unit,
@@ -124,6 +127,7 @@ fun SettingsScreen(
     onOpenLearnedPhrases: () -> Unit,
     onOpenPermissionsWizard: () -> Unit,
     onOpenBatteryHelp: () -> Unit,
+    onOpenCrashLog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -686,6 +690,25 @@ fun SettingsScreen(
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = PulseEmerald, modifier = Modifier.size(22.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Safe Music Mode (Recommended)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text(
+                            "Plays via an in-process ExoPlayer so Android background service restrictions cannot crash music playback. Lock-screen & Bluetooth controls run best-effort.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = settings.safeMusicMode,
+                        onCheckedChange = onToggleSafeMusicMode,
+                        colors = SwitchDefaults.colors(checkedThumbColor = VoidObsidian, checkedTrackColor = PulseEmerald),
+                        modifier = Modifier.testTag("safe_music_mode_switch")
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = ArcCyan, modifier = Modifier.size(22.dp))
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -774,6 +797,14 @@ fun SettingsScreen(
                     subtitle = "OEM setup steps for reliable locked-screen listening",
                     onClick = onOpenBatteryHelp,
                     testTag = "open_battery_help_row"
+                )
+
+                SettingsNavRow(
+                    icon = Icons.Filled.BugReport,
+                    title = "Crash Log & Diagnostics",
+                    subtitle = "Inspect last 5 crashes, exit reasons & play-music steps (Copy / Share / Clear)",
+                    onClick = onOpenCrashLog,
+                    testTag = "open_crash_log_row"
                 )
 
                 Row(verticalAlignment = Alignment.Top) {

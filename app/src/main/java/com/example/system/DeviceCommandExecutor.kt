@@ -29,6 +29,7 @@ import com.example.data.db.CustomCommandEntity
 import com.example.data.db.RoutineToggle
 import com.example.data.prefs.JarvisPreferences
 import com.example.data.prefs.JarvisSettings
+import com.example.diagnostics.CrashLogger
 import com.example.music.MusicController
 import com.example.music.MusicRepository
 import com.example.nlp.BrightnessAction
@@ -68,7 +69,8 @@ data class ExecutionResult(
     val spokenResponse: String,
     val expectFollowUp: Boolean = false,
     val silentDismiss: Boolean = false,
-    val recordAsFalseWake: Boolean = false
+    val recordAsFalseWake: Boolean = false,
+    val keepMusicPlayingAfterReply: Boolean = false
 )
 
 /**
@@ -816,40 +818,43 @@ class DeviceCommandExecutor(
             is JarvisIntent.SetAlarm -> ExecutionResult(setSystemAlarm(intent.hour24, intent.minute, intent.label, hindi))
             is JarvisIntent.SetTimer -> ExecutionResult(setSystemTimer(intent.durationSeconds, intent.label, hindi))
             is JarvisIntent.SetDoNotDisturb -> ExecutionResult(setDoNotDisturb(intent.enabled, hindi))
-            is JarvisIntent.PlaySong -> ExecutionResult(playSongByQuery(intent.songQuery, hindi))
-            JarvisIntent.PlayLikedSongs -> ExecutionResult(playLikedSongs(hindi))
-            is JarvisIntent.PlayPlaylist -> ExecutionResult(playPlaylistByQuery(intent.playlistQuery, hindi))
+            is JarvisIntent.PlaySong -> playSongByQueryResult(intent.songQuery, hindi)
+            JarvisIntent.PlayLikedSongs -> playLikedSongsResult(hindi)
+            is JarvisIntent.PlayPlaylist -> playPlaylistByQueryResult(intent.playlistQuery, hindi)
             JarvisIntent.PauseMusic -> {
-                musicController.pause()
+                runCatching { musicController.pause() }
+                    .onFailure { CrashLogger.logMusicStep("PauseMusic ERROR: ${it.message}") }
                 ExecutionResult(if (hindi) "Music pause kar diya." else "Music paused.")
             }
-            JarvisIntent.ResumeMusic -> {
-                val resumed = musicController.resume()
-                if (resumed) ExecutionResult(if (hindi) "Music phir se chala rahi hoon." else "Resuming music.")
-                else {
-                    val songs = musicRepository.getAllSongsOrScan()
-                    if (songs.isNotEmpty()) {
-                        musicController.playQueue(songs, 0)
-                        ExecutionResult("Playing ${songs.first().title}.")
-                    } else {
-                        ExecutionResult(if (hindi) "Abhi koi gaana load nahi hai." else "No music is loaded right now.")
-                    }
-                }
-            }
+            JarvisIntent.ResumeMusic -> resumeOrStartMusicResult(hindi)
             JarvisIntent.NextTrack -> {
                 lastRepeatableIntent = intent
-                val moved = musicController.next()
-                val title = musicController.playbackState.value.currentSong?.title
-                if (moved && title != null) ExecutionResult("Playing next: $title.")
-                else if (moved) ExecutionResult("Skipping to next track.")
-                else ExecutionResult("You are already at the end of the queue.")
+                try {
+                    val moved = musicController.next()
+                    val title = musicController.playbackState.value.currentSong?.title
+                    when {
+                        moved && title != null -> ExecutionResult("Playing next: $title.", keepMusicPlayingAfterReply = true)
+                        moved -> ExecutionResult("Skipping to next track.", keepMusicPlayingAfterReply = true)
+                        else -> ExecutionResult(if (hindi) "Queue ke aakhiri gaane par hain." else "You are already at the end of the queue.")
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "NextTrack failed safely", t)
+                    CrashLogger.logMusicStep("NextTrack ERROR: ${t.javaClass.simpleName}: ${t.message}")
+                    ExecutionResult(musicFailedReply(hindi))
+                }
             }
             JarvisIntent.PreviousTrack -> {
                 lastRepeatableIntent = intent
-                musicController.previous()
-                val title = musicController.playbackState.value.currentSong?.title
-                if (title != null) ExecutionResult("Playing $title.")
-                else ExecutionResult("Going back to the previous track.")
+                try {
+                    val ok = musicController.previous()
+                    val title = musicController.playbackState.value.currentSong?.title
+                    if (title != null) ExecutionResult("Playing $title.", keepMusicPlayingAfterReply = ok)
+                    else ExecutionResult("Going back to the previous track.", keepMusicPlayingAfterReply = ok)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "PreviousTrack failed safely", t)
+                    CrashLogger.logMusicStep("PreviousTrack ERROR: ${t.javaClass.simpleName}: ${t.message}")
+                    ExecutionResult(musicFailedReply(hindi))
+                }
             }
             JarvisIntent.VolumeUp -> {
                 lastRepeatableIntent = intent
@@ -1330,83 +1335,202 @@ class DeviceCommandExecutor(
 
     // ==================== BUILT-IN MP3 PLAYER ====================
 
-    private suspend fun playSongByQuery(query: String, hindi: Boolean): String {
-        val songs = musicRepository.getAllSongsOrScan()
-        if (songs.isEmpty()) {
-            return if (hindi) "Phone mein koi audio file nahi mili." else "No audio files were found on your device."
-        }
+    private fun musicFailedReply(hindi: Boolean): String {
+        return if (hindi) "Music nahi baj paya." else "Couldn't play music."
+    }
 
-        val match = FuzzyMatcher.findMatches(
-            query = query,
-            candidates = songs,
-            labelSelector = { "${it.title} ${it.artist}" },
-            threshold = 0.52
-        ).firstOrNull()
-
-        if (match == null) {
-            return "I couldn't find a song matching $query on your phone."
-        }
-
-        val startIdx = songs.indexOfFirst { it.id == match.item.id }.coerceAtLeast(0)
-        val started = musicController.playQueue(songs, startIdx)
-        return if (started) {
-            "Playing ${match.item.title} by ${match.item.artist}."
-        } else {
-            "I couldn't start the music player."
+    private suspend fun resumeOrStartMusicResult(hindi: Boolean): ExecutionResult {
+        return try {
+            CrashLogger.logMusicStep("Voice command: ResumeMusic / Play Music")
+            val resumed = musicController.resume()
+            if (resumed) {
+                CrashLogger.logMusicStep("ResumeMusic succeeded on existing queue")
+                ExecutionResult(
+                    spokenResponse = if (hindi) "Music phir se chala rahi hoon." else "Resuming music.",
+                    keepMusicPlayingAfterReply = true
+                )
+            } else {
+                val songs = musicRepository.getAllSongsOrScan()
+                CrashLogger.logMusicStep("ResumeMusic scanned songs=${songs.size}")
+                if (songs.isEmpty()) {
+                    ExecutionResult(if (hindi) "Phone mein koi audio file nahi mili." else "No audio files were found on your device.")
+                } else {
+                    val started = musicController.playQueue(songs, 0)
+                    if (started) {
+                        ExecutionResult(
+                            spokenResponse = "Playing ${songs.first().title}.",
+                            keepMusicPlayingAfterReply = true
+                        )
+                    } else {
+                        ExecutionResult(musicFailedReply(hindi))
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "ResumeMusic failed safely", t)
+            CrashLogger.logMusicStep("ResumeMusic ERROR: ${t.javaClass.simpleName}: ${t.message}")
+            ExecutionResult(musicFailedReply(hindi))
         }
     }
 
-    private suspend fun playLikedSongs(hindi: Boolean): String {
-        val liked = musicRepository.getLikedSongsOnce()
-        if (liked.isEmpty()) {
-            return if (hindi) "Abhi koi liked songs nahi hain." else "You don't have any liked songs yet."
-        }
-        val started = musicController.playQueue(liked, 0)
-        return if (started) {
-            "Playing your ${liked.size} liked songs, starting with ${liked.first().title}."
-        } else {
-            "I couldn't start your liked songs."
+    private suspend fun playSongByQueryResult(query: String, hindi: Boolean): ExecutionResult {
+        return try {
+            CrashLogger.logMusicStep("Voice command: PlaySong heard=\"$query\"")
+            val songs = musicRepository.getAllSongsOrScan()
+            CrashLogger.logMusicStep("PlaySong scanned songs=${songs.size}")
+            if (songs.isEmpty()) {
+                return ExecutionResult(
+                    if (hindi) "Phone mein koi audio file nahi mili." else "No audio files were found on your device."
+                )
+            }
+
+            val trimmedQuery = query.trim()
+            val genericPlayRequest = trimmedQuery.isEmpty() ||
+                trimmedQuery.equals("music", ignoreCase = true) ||
+                trimmedQuery.equals("song", ignoreCase = true) ||
+                trimmedQuery.equals("songs", ignoreCase = true) ||
+                trimmedQuery.equals("gaana", ignoreCase = true) ||
+                trimmedQuery.equals("gana", ignoreCase = true)
+
+            val startIdx: Int
+            val chosenTitle: String
+            val chosenArtist: String
+
+            if (genericPlayRequest) {
+                startIdx = 0
+                chosenTitle = songs.first().title
+                chosenArtist = songs.first().artist
+            } else {
+                val match = FuzzyMatcher.findMatches(
+                    query = trimmedQuery,
+                    candidates = songs,
+                    labelSelector = { "${it.title} ${it.artist}" },
+                    threshold = 0.52
+                ).firstOrNull()
+
+                if (match == null) {
+                    CrashLogger.logMusicStep("PlaySong: no match found for \"$trimmedQuery\"")
+                    return ExecutionResult(
+                        if (hindi) "$trimmedQuery naam ka koi gaana nahi mila." else "I couldn't find a song matching $trimmedQuery on your phone."
+                    )
+                }
+                startIdx = songs.indexOfFirst { it.id == match.item.id }.coerceAtLeast(0)
+                chosenTitle = match.item.title
+                chosenArtist = match.item.artist
+            }
+
+            val started = musicController.playQueue(songs, startIdx)
+            CrashLogger.logMusicStep("PlaySong playQueue(startIdx=$startIdx) -> started=$started")
+            if (started) {
+                ExecutionResult(
+                    spokenResponse = "Playing $chosenTitle by $chosenArtist.",
+                    keepMusicPlayingAfterReply = true
+                )
+            } else {
+                ExecutionResult(musicFailedReply(hindi))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "playSongByQuery failed safely for \"$query\"", t)
+            CrashLogger.logMusicStep("PlaySong ERROR: ${t.javaClass.simpleName}: ${t.message}")
+            ExecutionResult(musicFailedReply(hindi))
         }
     }
 
-    private suspend fun playPlaylistByQuery(query: String, hindi: Boolean): String {
-        val playlists = musicRepository.getPlaylistsOnce()
-        if (playlists.isEmpty()) {
-            return if (hindi) "Abhi koi playlist nahi bani hai." else "You haven't created any playlists yet."
+    private suspend fun playLikedSongsResult(hindi: Boolean): ExecutionResult {
+        return try {
+            CrashLogger.logMusicStep("Voice command: PlayLikedSongs")
+            val liked = musicRepository.getLikedSongsOnce()
+            CrashLogger.logMusicStep("PlayLikedSongs count=${liked.size}")
+            if (liked.isEmpty()) {
+                return ExecutionResult(
+                    if (hindi) "Abhi koi liked songs nahi hain." else "You don't have any liked songs yet."
+                )
+            }
+            val started = musicController.playQueue(liked, 0)
+            CrashLogger.logMusicStep("PlayLikedSongs playQueue -> started=$started")
+            if (started) {
+                ExecutionResult(
+                    spokenResponse = "Playing your ${liked.size} liked songs, starting with ${liked.first().title}.",
+                    keepMusicPlayingAfterReply = true
+                )
+            } else {
+                ExecutionResult(musicFailedReply(hindi))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "playLikedSongs failed safely", t)
+            CrashLogger.logMusicStep("PlayLikedSongs ERROR: ${t.javaClass.simpleName}: ${t.message}")
+            ExecutionResult(musicFailedReply(hindi))
         }
+    }
 
-        val match = FuzzyMatcher.findMatches(
-            query = query,
-            candidates = playlists,
-            labelSelector = { it.name },
-            threshold = 0.52
-        ).firstOrNull()
+    private suspend fun playPlaylistByQueryResult(query: String, hindi: Boolean): ExecutionResult {
+        return try {
+            CrashLogger.logMusicStep("Voice command: PlayPlaylist heard=\"$query\"")
+            val playlists = musicRepository.getPlaylistsOnce()
+            CrashLogger.logMusicStep("PlayPlaylist totalPlaylists=${playlists.size}")
+            if (playlists.isEmpty()) {
+                return ExecutionResult(
+                    if (hindi) "Abhi koi playlist nahi bani hai." else "You haven't created any playlists yet."
+                )
+            }
 
-        if (match == null) {
-            return "I couldn't find a playlist named $query."
-        }
+            val match = FuzzyMatcher.findMatches(
+                query = query,
+                candidates = playlists,
+                labelSelector = { it.name },
+                threshold = 0.52
+            ).firstOrNull()
 
-        val tracks = match.item.songs
-        if (tracks.isEmpty()) {
-            return "Playlist ${match.item.name} is empty."
-        }
+            if (match == null) {
+                CrashLogger.logMusicStep("PlayPlaylist: no match for \"$query\"")
+                return ExecutionResult(
+                    if (hindi) "$query naam ki playlist nahi mili." else "I couldn't find a playlist named $query."
+                )
+            }
 
-        val started = musicController.playQueue(tracks, 0)
-        return if (started) {
-            "Playing playlist ${match.item.name}."
-        } else {
-            "I couldn't start playlist ${match.item.name}."
+            val tracks = match.item.songs
+            if (tracks.isEmpty()) {
+                return ExecutionResult("Playlist ${match.item.name} is empty.")
+            }
+
+            val started = musicController.playQueue(tracks, 0)
+            CrashLogger.logMusicStep("PlayPlaylist playQueue(tracks=${tracks.size}) -> started=$started")
+            if (started) {
+                ExecutionResult(
+                    spokenResponse = "Playing playlist ${match.item.name}.",
+                    keepMusicPlayingAfterReply = true
+                )
+            } else {
+                ExecutionResult(musicFailedReply(hindi))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.e(TAG, "playPlaylistByQuery failed safely for \"$query\"", t)
+            CrashLogger.logMusicStep("PlayPlaylist ERROR: ${t.javaClass.simpleName}: ${t.message}")
+            ExecutionResult(musicFailedReply(hindi))
         }
     }
 
     private suspend fun likeCurrentSong(liked: Boolean): String {
-        val current = musicController.playbackState.value.currentSong
-            ?: return "No song is currently playing."
-        musicRepository.setLiked(current.id, liked)
-        return if (liked) {
-            "Added ${current.title} to your liked songs."
-        } else {
-            "Removed ${current.title} from your liked songs."
+        return try {
+            val current = musicController.playbackState.value.currentSong
+                ?: return "No song is currently playing."
+            musicRepository.setLiked(current.id, liked)
+            if (liked) {
+                "Added ${current.title} to your liked songs."
+            } else {
+                "Removed ${current.title} from your liked songs."
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "likeCurrentSong failed safely", t)
+            "I couldn't update your liked songs right now."
         }
     }
 

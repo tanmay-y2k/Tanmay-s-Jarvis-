@@ -54,7 +54,9 @@ data class WakeAndCommandResult(
 class OfflineVoicePipeline(
     private val context: Context,
     private val modelManager: VoskModelManager,
-    private val wakeWordModelManager: WakeWordModelManager
+    private val wakeWordModelManager: WakeWordModelManager,
+    private val isMusicPlaying: () -> Boolean = { false },
+    private val onCommandCaptureActive: (Boolean) -> Unit = {}
 ) {
     private val micMutex = Mutex()
     private val androidOfflineStt = AndroidOfflineSpeechRecognizer(context)
@@ -165,7 +167,8 @@ class OfflineVoicePipeline(
             onWakeEngineResolved("Porcupine Custom \"Thia\" (.ppn)")
             val effectivePorcupineSens = wakeIsolationFilter.effectiveSensitivity(
                 baseSensitivity = liveSensitivityOverride ?: settings.wakeSensitivity,
-                quietHomeMode = settings.quietHomeMode
+                quietHomeMode = settings.quietHomeMode,
+                musicPlaying = runCatching { isMusicPlaying() }.getOrDefault(false)
             )
             val porcupineResult = runCatching {
                 awaitPorcupineCustomWakeWord(
@@ -293,12 +296,13 @@ class OfflineVoicePipeline(
                     if (read <= 0) continue
 
                     val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
+                    val musicPlaying = runCatching { isMusicPlaying() }.getOrDefault(false)
                     val rawRms = computeRawRms(rawBuffer, read)
                     onAmplitude(rawRmsToUiAmplitude(rawRms) * 0.45f)
 
-                    wakeIsolationFilter.onAudioEnergyFrame(rawRms, quietHomeMode)
+                    wakeIsolationFilter.onAudioEnergyFrame(rawRms, quietHomeMode, musicPlaying = musicPlaying)
 
-                    val noiseFloor = noiseFloorForSensitivity(sensitivity, quietHomeMode)
+                    val noiseFloor = noiseFloorForSensitivity(sensitivity, quietHomeMode, musicPlaying)
                     if (rawRms < noiseFloor) continue
 
                     applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
@@ -323,7 +327,8 @@ class OfflineVoicePipeline(
                             text = text,
                             isFinal = isFinal,
                             baseSensitivity = sensitivity,
-                            quietHomeMode = quietHomeMode
+                            quietHomeMode = quietHomeMode,
+                            musicPlaying = musicPlaying
                         )
                     ) {
                         val now = System.currentTimeMillis()
@@ -398,12 +403,13 @@ class OfflineVoicePipeline(
                     if (read <= 0) continue
 
                     val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
+                    val musicPlaying = runCatching { isMusicPlaying() }.getOrDefault(false)
                     val rawRms = computeRawRms(rawBuffer, read)
                     onAmplitude(rawRmsToUiAmplitude(rawRms) * 0.45f)
 
-                    wakeIsolationFilter.onAudioEnergyFrame(rawRms, quietHomeMode)
+                    wakeIsolationFilter.onAudioEnergyFrame(rawRms, quietHomeMode, musicPlaying = musicPlaying)
 
-                    val noiseFloor = noiseFloorForSensitivity(sensitivity, quietHomeMode)
+                    val noiseFloor = noiseFloorForSensitivity(sensitivity, quietHomeMode, musicPlaying)
                     if (rawRms < noiseFloor) continue
 
                     applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
@@ -428,7 +434,8 @@ class OfflineVoicePipeline(
                             text = text,
                             isFinal = isFinal,
                             baseSensitivity = sensitivity,
-                            quietHomeMode = quietHomeMode
+                            quietHomeMode = quietHomeMode,
+                            musicPlaying = musicPlaying
                         )
                     ) {
                         val now = System.currentTimeMillis()
@@ -496,6 +503,7 @@ class OfflineVoicePipeline(
             clearCommandRingBuffer()
             micMutex.withLock {
                 JarvisStateHolder.update { it.copy(isMicActive = true) }
+                runCatching { onCommandCaptureActive(true) }
                 try {
                     androidOfflineStt.listenOnceCandidates(
                         language = settings.speechLanguage,
@@ -503,6 +511,7 @@ class OfflineVoicePipeline(
                         onPartialTranscript = onPartialTranscript
                     )
                 } finally {
+                    runCatching { onCommandCaptureActive(false) }
                     JarvisStateHolder.update { it.copy(isMicActive = false) }
                 }
             }
@@ -571,6 +580,7 @@ class OfflineVoicePipeline(
         silenceEndMs: Long = COMMAND_SILENCE_END_MS
     ): List<RecognitionCandidate> {
         resetCommandRingBuffer()
+        runCatching { onCommandCaptureActive(true) }
 
         val startTime = System.currentTimeMillis()
         var lastSpeechActivityTime = startTime
@@ -579,73 +589,77 @@ class OfflineVoicePipeline(
         var lastPartialJson = ""
         var capturedCandidates: List<RecognitionCandidate> = emptyList()
 
-        while (coroutineContext.isActive) {
-            val now = System.currentTimeMillis()
-            if (now - startTime >= maxDurationMs) break
-            if (!sawAnySpeech && (now - startTime) >= noSpeechTimeoutMs) break
+        try {
+            while (coroutineContext.isActive) {
+                val now = System.currentTimeMillis()
+                if (now - startTime >= maxDurationMs) break
+                if (!sawAnySpeech && (now - startTime) >= noSpeechTimeoutMs) break
 
-            val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
-            if (read <= 0) continue
+                val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
+                if (read <= 0) continue
 
-            val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
-            val rawRms = computeRawRms(rawBuffer, read)
-            onAmplitude(rawRmsToUiAmplitude(rawRms))
+                val sensitivity = (liveSensitivityOverride ?: defaultSensitivity).coerceIn(0.15f, 0.95f)
+                val rawRms = computeRawRms(rawBuffer, read)
+                onAmplitude(rawRmsToUiAmplitude(rawRms))
 
-            applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
-            appendToCommandRingBuffer(gainBuffer, read)
+                applyAutoGainNormalization(rawBuffer, gainBuffer, read, rawRms, sensitivity)
+                appendToCommandRingBuffer(gainBuffer, read)
 
-            if (rawRms > VOICE_ACTIVITY_RMS_THRESHOLD) {
-                lastSpeechActivityTime = now
-            }
-
-            if (cmdRec.acceptWaveForm(gainBuffer, read)) {
-                val finalized = extractVoskCandidates(cmdRec.result)
-                if (finalized.isNotEmpty()) {
-                    capturedCandidates = finalized
-                    sawAnySpeech = true
+                if (rawRms > VOICE_ACTIVITY_RMS_THRESHOLD) {
                     lastSpeechActivityTime = now
-                    onPartialTranscript(finalized.first().text)
-                    break
                 }
-            } else {
-                val partialJson = cmdRec.partialResult
-                if (partialJson != lastPartialJson) {
-                    lastPartialJson = partialJson
-                    val partial = extractJsonField(partialJson, "partial")
-                    if (partial.isNotBlank() && partial != lastPartial) {
-                        lastPartial = partial
+
+                if (cmdRec.acceptWaveForm(gainBuffer, read)) {
+                    val finalized = extractVoskCandidates(cmdRec.result)
+                    if (finalized.isNotEmpty()) {
+                        capturedCandidates = finalized
                         sawAnySpeech = true
                         lastSpeechActivityTime = now
-                        onPartialTranscript(partial)
+                        onPartialTranscript(finalized.first().text)
+                        break
+                    }
+                } else {
+                    val partialJson = cmdRec.partialResult
+                    if (partialJson != lastPartialJson) {
+                        lastPartialJson = partialJson
+                        val partial = extractJsonField(partialJson, "partial")
+                        if (partial.isNotBlank() && partial != lastPartial) {
+                            lastPartial = partial
+                            sawAnySpeech = true
+                            lastSpeechActivityTime = now
+                            onPartialTranscript(partial)
 
-                        val trimmedLower = partial.trim().lowercase()
-                        if (trimmedLower == "nothing" ||
-                            trimmedLower == "kuch nahi" ||
-                            trimmedLower == "never mind" ||
-                            trimmedLower == "nevermind"
-                        ) {
-                            capturedCandidates = listOf(RecognitionCandidate(partial.trim(), 0.95f))
-                            break
+                            val trimmedLower = partial.trim().lowercase()
+                            if (trimmedLower == "nothing" ||
+                                trimmedLower == "kuch nahi" ||
+                                trimmedLower == "never mind" ||
+                                trimmedLower == "nevermind"
+                            ) {
+                                capturedCandidates = listOf(RecognitionCandidate(partial.trim(), 0.95f))
+                                break
+                            }
                         }
                     }
                 }
+
+                if (sawAnySpeech && (now - lastSpeechActivityTime) >= silenceEndMs) {
+                    break
+                }
             }
 
-            if (sawAnySpeech && (now - lastSpeechActivityTime) >= silenceEndMs) {
-                break
+            if (capturedCandidates.isEmpty()) {
+                val tailCandidates = extractVoskCandidates(cmdRec.finalResult)
+                if (tailCandidates.isNotEmpty()) {
+                    capturedCandidates = tailCandidates
+                } else if (lastPartial.isNotBlank()) {
+                    capturedCandidates = listOf(RecognitionCandidate(lastPartial.trim(), 0.65f))
+                }
             }
+            runCatching { cmdRec.reset() }
+            return capturedCandidates
+        } finally {
+            runCatching { onCommandCaptureActive(false) }
         }
-
-        if (capturedCandidates.isEmpty()) {
-            val tailCandidates = extractVoskCandidates(cmdRec.finalResult)
-            if (tailCandidates.isNotEmpty()) {
-                capturedCandidates = tailCandidates
-            } else if (lastPartial.isNotBlank()) {
-                capturedCandidates = listOf(RecognitionCandidate(lastPartial.trim(), 0.65f))
-            }
-        }
-        runCatching { cmdRec.reset() }
-        return capturedCandidates
     }
 
     /**
@@ -829,7 +843,18 @@ class OfflineVoicePipeline(
         return ((rawRms - 45f) / 3800f).coerceIn(0f, 1f)
     }
 
-    private fun noiseFloorForSensitivity(sensitivity: Float, quietHomeMode: Boolean): Float {
+    private fun noiseFloorForSensitivity(
+        sensitivity: Float,
+        quietHomeMode: Boolean,
+        musicPlaying: Boolean = false
+    ): Float {
+        if (musicPlaying) {
+            return when {
+                sensitivity >= 0.80f -> 85f
+                sensitivity >= 0.55f -> 130f
+                else -> 185f
+            }
+        }
         if (quietHomeMode) {
             return when {
                 sensitivity >= 0.80f -> 35f

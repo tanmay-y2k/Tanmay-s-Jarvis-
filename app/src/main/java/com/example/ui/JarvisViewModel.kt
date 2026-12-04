@@ -159,6 +159,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val currentSettings = app.preferences.getSettingsOnce()
             OfflineVoicePipeline.setLiveSensitivity(currentSettings.wakeSensitivity)
             JarvisStateHolder.setLiteMode(currentSettings.liteMode)
+            app.musicController.setSafeMusicMode(currentSettings.safeMusicMode)
             val dir = app.voskModelManager.ensureModelReady(currentSettings.speechLanguage)
             val ppn = app.wakeWordModelManager.ensureCustomPpnReady()
             JarvisStateHolder.update {
@@ -237,7 +238,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         mode = if (it.isServiceRunning) AssistantMode.STANDBY_WAKE_WORD else it.mode
                     )
                 }
-                app.ttsEngine.speakAsync(result.spokenResponse)
+                app.ttsEngine.speakAsync(result.spokenResponse) {
+                    if (result.keepMusicPlayingAfterReply) {
+                        app.musicController.ensurePlayingAfterAssistantSpeech()
+                    }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -524,6 +529,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         JarvisStateHolder.setLiteMode(enabled)
         viewModelScope.launch {
             app.preferences.setLiteMode(enabled)
+        }
+    }
+
+    fun setSafeMusicMode(enabled: Boolean) {
+        app.musicController.setSafeMusicMode(enabled)
+        viewModelScope.launch {
+            app.preferences.setSafeMusicMode(enabled)
         }
     }
 

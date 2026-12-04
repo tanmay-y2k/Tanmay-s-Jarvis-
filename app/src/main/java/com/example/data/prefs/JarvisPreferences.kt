@@ -73,6 +73,7 @@ data class JarvisSettings(
     val selectedTtsVoiceName: String = "",
     val batterySaverMode: Boolean = false,
     val liteMode: Boolean = true,
+    val safeMusicMode: Boolean = true,
     val assistantEnabled: Boolean = false,
     // Hybrid system settings (offline always first; online only on unmatched questions/fallback)
     val allowOnlineAnswers: Boolean = true,
@@ -102,6 +103,7 @@ class JarvisPreferences(private val context: Context) {
         val SELECTED_TTS_VOICE = stringPreferencesKey("selected_tts_voice")
         val BATTERY_SAVER_MODE = booleanPreferencesKey("battery_saver_mode")
         val LITE_MODE = booleanPreferencesKey("lite_mode")
+        val SAFE_MUSIC_MODE = booleanPreferencesKey("safe_music_mode")
         val ASSISTANT_ENABLED = booleanPreferencesKey("assistant_enabled")
         val ALLOW_ONLINE_ANSWERS = booleanPreferencesKey("allow_online_answers")
         val ASK_BEFORE_USING_INTERNET = booleanPreferencesKey("ask_before_using_internet")
@@ -149,6 +151,7 @@ class JarvisPreferences(private val context: Context) {
             selectedTtsVoiceName = prefs[Keys.SELECTED_TTS_VOICE].orEmpty(),
             batterySaverMode = prefs[Keys.BATTERY_SAVER_MODE] ?: false,
             liteMode = prefs[Keys.LITE_MODE] ?: true,
+            safeMusicMode = prefs[Keys.SAFE_MUSIC_MODE] ?: true,
             assistantEnabled = prefs[Keys.ASSISTANT_ENABLED] ?: false,
             allowOnlineAnswers = prefs[Keys.ALLOW_ONLINE_ANSWERS] ?: true,
             askBeforeUsingInternet = prefs[Keys.ASK_BEFORE_USING_INTERNET] ?: true,
@@ -220,6 +223,10 @@ class JarvisPreferences(private val context: Context) {
 
     suspend fun setLiteMode(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.LITE_MODE] = enabled }
+    }
+
+    suspend fun setSafeMusicMode(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.SAFE_MUSIC_MODE] = enabled }
     }
 
     suspend fun setAssistantEnabled(enabled: Boolean) {

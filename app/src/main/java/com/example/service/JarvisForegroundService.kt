@@ -71,7 +71,13 @@ class JarvisForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannels(this)
-        pipeline = OfflineVoicePipeline(this, app.voskModelManager, app.wakeWordModelManager)
+        pipeline = OfflineVoicePipeline(
+            context = this,
+            modelManager = app.voskModelManager,
+            wakeWordModelManager = app.wakeWordModelManager,
+            isMusicPlaying = { app.musicController.isCurrentlyPlaying() },
+            onCommandCaptureActive = { capturing -> app.musicController.setVoiceCaptureDucked(capturing) }
+        )
         chimeToneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55) }.getOrNull()
     }
 
@@ -87,6 +93,7 @@ class JarvisForegroundService : Service() {
                 isPaused = true
                 listeningLoopJob?.cancel()
                 pipeline.stopActiveCapture()
+                app.musicController.setVoiceCaptureDucked(false)
                 JarvisStateHolder.resetLiveAudio()
                 releaseCpuWakeLock()
                 updateStateAndNotification(
@@ -471,12 +478,18 @@ class JarvisForegroundService : Service() {
                     detail = result.spokenResponse
                 )
                 app.ttsEngine.speakAndAwait(result.spokenResponse)
+                if (result.keepMusicPlayingAfterReply) {
+                    app.musicController.ensurePlayingAfterAssistantSpeech()
+                }
             } else {
                 updateStateAndNotification(
                     mode = AssistantMode.SPEAKING,
                     detail = result.spokenResponse
                 )
                 app.ttsEngine.speakAsync(result.spokenResponse) {
+                    if (result.keepMusicPlayingAfterReply) {
+                        app.musicController.ensurePlayingAfterAssistantSpeech()
+                    }
                     if (JarvisStateHolder.state.value.mode == AssistantMode.SPEAKING && !isPaused) {
                         updateStateAndNotification(
                             mode = AssistantMode.STANDBY_WAKE_WORD,
@@ -485,6 +498,8 @@ class JarvisForegroundService : Service() {
                     }
                 }
             }
+        } else if (result.keepMusicPlayingAfterReply) {
+            app.musicController.ensurePlayingAfterAssistantSpeech()
         }
         return result.expectFollowUp
     }
@@ -575,6 +590,7 @@ class JarvisForegroundService : Service() {
     private fun stopAssistantAndSelf() {
         listeningLoopJob?.cancel()
         pipeline.stopActiveCapture()
+        app.musicController.setVoiceCaptureDucked(false)
         app.ttsEngine.stopSpeaking()
         JarvisStateHolder.resetLiveAudio()
         releaseCpuWakeLock()
@@ -610,6 +626,7 @@ class JarvisForegroundService : Service() {
 
     override fun onDestroy() {
         listeningLoopJob?.cancel()
+        runCatching { app.musicController.setVoiceCaptureDucked(false) }
         runCatching { chimeToneGenerator?.release() }
         chimeToneGenerator = null
         serviceScope.launch { pipeline.releaseAll() }
