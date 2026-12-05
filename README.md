@@ -39,11 +39,6 @@ Thia is a personal voice assistant for Android that listens for the wake word **
 - Microphone, notification, contacts, phone and music permissions
 - A Vosk speech model (import the `.zip` in Settings, for example `vosk-model-small-en-us-0.15` or the small Indian English model)
 
-## Install (no PC needed)
-1. Open the **Actions** tab of this repository.
-2. Run **Build Jarvis APK** and wait for it to finish.
-3. Download the `Jarvis-debug-apk` artifact, extract it and install the APK.
-4. Open Thia, grant permissions, and import a Vosk model in Settings.
 
 ## Example commands
 - "Thia, flashlight on"
@@ -69,6 +64,3 @@ Kotlin, Jetpack Compose, Vosk, Android SpeechRecognizer, Media3 ExoPlayer, Room,
 
 ## Contributing
 Bug reports and ideas are welcome. Please open an Issue.
-
-## License
-Add a license file (for example MIT) before sharing the project publicly.
