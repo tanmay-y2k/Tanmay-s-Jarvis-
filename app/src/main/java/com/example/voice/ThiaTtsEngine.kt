@@ -34,8 +34,8 @@ data class OfflineVoiceOption(
 )
 
 /**
- * Natural offline Android Text-to-Speech engine supporting Indian English (`en-IN`) and Hindi (`hi-IN`)
- * voices. Pre-warmed on app launch and reused across commands.
+ * Natural offline Android Text-to-Speech engine for Thia supporting Indian English (`en-IN`)
+ * and Hindi (`hi-IN`) voices. Pre-warmed on app launch and reused across commands.
  *
  * Enhancements:
  * - Prefers installed offline `en-IN` and `hi-IN` voices automatically.
@@ -43,7 +43,7 @@ data class OfflineVoiceOption(
  * - Defaults to rate `0.95f` and pitch `1.0f`.
  * - Splits longer replies into short sentences with small natural pauses (`130 ms`) between them.
  */
-class JarvisTtsEngine(private val context: Context) {
+class ThiaTtsEngine(private val context: Context) {
 
     private var tts: TextToSpeech? = null
     private val readyDeferred = CompletableDeferred<Boolean>()
@@ -215,9 +215,9 @@ class JarvisTtsEngine(private val context: Context) {
                 (voiceOption == null && cachedOfflineVoices.firstOrNull { it.name == preferredVoiceName }?.locale?.language == "hi")
 
             val sampleText = if (isHindiSample) {
-                "Namaste! Main Thia hoon, aapki offline voice assistant."
+                "Namaste! Main Thia hoon, Tanmay's Hands-free Intelligent Assistant."
             } else {
-                "Hello! I am Thia, ready to help offline in Indian English."
+                "Hello! I am Thia, Tanmay's Hands-free Intelligent Assistant, ready to help offline."
             }
 
             runCatching { audioManager.requestAudioFocus(focusRequest) }
@@ -334,7 +334,7 @@ class JarvisTtsEngine(private val context: Context) {
     }
 
     companion object {
-        private const val TAG = "JarvisTtsEngine"
+        private const val TAG = "ThiaTtsEngine"
         private const val INTER_SENTENCE_PAUSE_MS = 130L
     }
 }

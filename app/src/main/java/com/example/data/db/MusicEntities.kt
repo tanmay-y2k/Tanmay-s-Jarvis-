@@ -66,7 +66,7 @@ data class PlaylistWithSongs(
 }
 
 /**
- * Offline transcript log of voice commands spoken to Jarvis and its spoken replies.
+ * Offline transcript log of voice commands spoken to Thia and its spoken replies.
  */
 @Entity(tableName = "command_logs")
 data class CommandLogEntity(

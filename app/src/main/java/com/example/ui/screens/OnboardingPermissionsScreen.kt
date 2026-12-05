@@ -68,8 +68,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.system.JarvisAccessibilityService
-import com.example.system.JarvisDeviceAdminReceiver
+import com.example.system.ThiaAccessibilityService
+import com.example.system.ThiaDeviceAdminReceiver
 import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.DeepSpace
 import com.example.ui.theme.HairlineBorder
@@ -197,7 +197,7 @@ fun OnboardingPermissionsScreen(
                     description = "Grants Android's force-lock permission so saying \"lock screen\" or \"screen off\" turns off your display immediately.",
                     icon = Icons.Filled.AdminPanelSettings,
                     isRequired = false,
-                    isGranted = { ctx -> JarvisDeviceAdminReceiver.isAdminActive(ctx) }
+                    isGranted = { ctx -> ThiaDeviceAdminReceiver.isAdminActive(ctx) }
                 )
             )
             add(
@@ -220,7 +220,7 @@ fun OnboardingPermissionsScreen(
                     description = "Optional Accessibility Service to open Android's power menu, recent apps, or home screen by voice. Thia never reads or uploads your screen.",
                     icon = Icons.Filled.AccessibilityNew,
                     isRequired = false,
-                    isGranted = { JarvisAccessibilityService.isConnected() }
+                    isGranted = { ThiaAccessibilityService.isConnected() }
                 )
             )
         }
@@ -264,11 +264,18 @@ fun OnboardingPermissionsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "THIA INITIALIZATION",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ArcCyan
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "THIA INITIALIZATION",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ArcCyan
+                    )
+                    Text(
+                        text = "Tanmay's Hands-free Intelligent Assistant",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
                 TextButton(
                     onClick = onFinished,
                     modifier = Modifier.testTag("onboarding_skip_all_button")
@@ -376,7 +383,7 @@ fun OnboardingPermissionsScreen(
                                 }
                                 "device_admin" -> {
                                     activityResultLauncher.launch(
-                                        JarvisDeviceAdminReceiver.buildActivationIntent(context)
+                                        ThiaDeviceAdminReceiver.buildActivationIntent(context)
                                     )
                                 }
                                 "battery" -> {

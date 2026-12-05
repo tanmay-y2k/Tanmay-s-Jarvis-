@@ -70,13 +70,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.example.data.prefs.JarvisSettings
 import com.example.data.prefs.ResponseLanguage
 import com.example.data.prefs.SpeechEngineType
 import com.example.data.prefs.SpeechLanguage
+import com.example.data.prefs.ThiaSettings
 import com.example.data.prefs.WakeWordEngineType
-import com.example.system.JarvisAccessibilityService
-import com.example.system.JarvisDeviceAdminReceiver
+import com.example.system.ThiaAccessibilityService
+import com.example.system.ThiaDeviceAdminReceiver
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.DeepSpace
@@ -98,7 +98,7 @@ import com.example.voice.OfflineVoiceOption
  */
 @Composable
 fun SettingsScreen(
-    settings: JarvisSettings,
+    settings: ThiaSettings,
     assistantState: AssistantRuntimeState,
     availableVoices: List<OfflineVoiceOption>,
     learnedPhrasesCount: Int,
@@ -146,8 +146,8 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) onImportCustomPpn(uri) }
 
-    val isAdminActive = remember(assistantState.isServiceRunning) { JarvisDeviceAdminReceiver.isAdminActive(context) }
-    val isAccessibilityActive = remember(assistantState.isServiceRunning) { JarvisAccessibilityService.isConnected() }
+    val isAdminActive = remember(assistantState.isServiceRunning) { ThiaDeviceAdminReceiver.isAdminActive(context) }
+    val isAccessibilityActive = remember(assistantState.isServiceRunning) { ThiaAccessibilityService.isConnected() }
     val backgroundBrush = remember {
         Brush.verticalGradient(listOf(VoidObsidian, DeepSpace, VoidObsidian))
     }
@@ -167,7 +167,7 @@ fun SettingsScreen(
                 color = TextPrimary
             )
             Text(
-                text = "THIA WAKE WORD, HYBRID AI, VOICE & BATTERY",
+                text = "THIA — TANMAY'S HANDS-FREE INTELLIGENT ASSISTANT",
                 style = MaterialTheme.typography.labelSmall,
                 color = ArcCyan
             )
@@ -776,7 +776,7 @@ fun SettingsScreen(
                     title = "Device Admin (Lock Screen)",
                     subtitle = if (isAdminActive) "Active — \"lock screen\" enabled" else "Inactive — tap to enable",
                     onClick = {
-                        runCatching { context.startActivity(JarvisDeviceAdminReceiver.buildActivationIntent(context)) }
+                        runCatching { context.startActivity(ThiaDeviceAdminReceiver.buildActivationIntent(context)) }
                     },
                     testTag = "device_admin_row"
                 )

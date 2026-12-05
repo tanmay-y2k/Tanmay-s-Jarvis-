@@ -7,7 +7,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 
-private val JarvisDarkColorScheme = darkColorScheme(
+private val ThiaDarkColorScheme = darkColorScheme(
     primary = ArcCyan,
     onPrimary = VoidObsidian,
     primaryContainer = PanelHighlight,
@@ -35,7 +35,7 @@ private val JarvisDarkColorScheme = darkColorScheme(
     onError = VoidObsidian
 )
 
-val JarvisShapes = Shapes(
+val ThiaShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(24.dp),
@@ -43,14 +43,14 @@ val JarvisShapes = Shapes(
 )
 
 @Composable
-fun JarvisTheme(
+fun ThiaTheme(
     content: @Composable () -> Unit
 ) {
-    // Jarvis intentionally commits to its signature dark futuristic HUD aesthetic.
+    // Thia intentionally commits to its signature dark futuristic HUD aesthetic.
     MaterialTheme(
-        colorScheme = JarvisDarkColorScheme,
-        typography = JarvisTypography,
-        shapes = JarvisShapes,
+        colorScheme = ThiaDarkColorScheme,
+        typography = ThiaTypography,
+        shapes = ThiaShapes,
         content = content
     )
 }

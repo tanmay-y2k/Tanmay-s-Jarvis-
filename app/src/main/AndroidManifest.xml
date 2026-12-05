@@ -76,7 +76,7 @@
     </queries>
 
     <application
-        android:name=".JarvisApplication"
+        android:name=".ThiaApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -84,7 +84,7 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Jarvis">
+        android:theme="@style/Theme.Thia">
 
         <!-- Main Compose Activity -->
         <activity
@@ -92,7 +92,7 @@
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.Jarvis">
+            android:theme="@style/Theme.Thia">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -101,7 +101,7 @@
 
         <!-- Always-On Offline Voice Assistant Foreground Service (Microphone Type) -->
         <service
-            android:name=".service.JarvisForegroundService"
+            android:name=".service.ThiaForegroundService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone"
@@ -109,7 +109,7 @@
 
         <!-- Media3 ExoPlayer + MediaSession Service (Lock Screen & Bluetooth Controls) -->
         <service
-            android:name=".music.JarvisMusicService"
+            android:name=".music.ThiaMusicService"
             android:enabled="true"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
@@ -120,7 +120,7 @@
 
         <!-- Optional Accessibility Service for Power Menu, Recents & Home/Back navigation -->
         <service
-            android:name=".system.JarvisAccessibilityService"
+            android:name=".system.ThiaAccessibilityService"
             android:exported="false"
             android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -134,7 +134,7 @@
 
         <!-- Device Admin Receiver for voice-triggered screen lock (DevicePolicyManager.lockNow) -->
         <receiver
-            android:name=".system.JarvisDeviceAdminReceiver"
+            android:name=".system.ThiaDeviceAdminReceiver"
             android:description="@string/device_admin_description"
             android:exported="true"
             android:label="@string/device_admin_label"

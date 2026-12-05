@@ -47,22 +47,22 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.service.JarvisForegroundService
-import com.example.ui.JarvisViewModel
+import com.example.service.ThiaForegroundService
+import com.example.ui.ThiaViewModel
 import com.example.ui.screens.BatteryHelpScreen
 import com.example.ui.screens.CrashLogScreen
 import com.example.ui.screens.CustomCommandsScreen
-import com.example.ui.screens.JarvisCoreScreen
 import com.example.ui.screens.LearnedPhrasesScreen
 import com.example.ui.screens.MusicLibraryScreen
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.OnboardingPermissionsScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.ThiaCoreScreen
 import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.DeepSpace
-import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.PanelElevated
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.ThiaTheme
 import com.example.ui.theme.VoidObsidian
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
         handleResumeIntent(intent)
 
         setContent {
-            JarvisTheme {
+            ThiaTheme {
                 ThiaRootApp()
             }
         }
@@ -111,15 +111,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleResumeIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra("auto_start_jarvis", false) == true) {
-            JarvisForegroundService.startService(this)
+        if (intent?.getBooleanExtra("auto_start_thia", false) == true) {
+            ThiaForegroundService.startService(this)
         }
     }
 }
 
 @Composable
 private fun ThiaRootApp(
-    viewModel: JarvisViewModel = viewModel()
+    viewModel: ThiaViewModel = viewModel()
 ) {
     val navController = rememberNavController()
 
@@ -261,7 +261,7 @@ private fun ThiaRootApp(
                         val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
                         val commandLogs by viewModel.commandLogs.collectAsStateWithLifecycle()
 
-                        JarvisCoreScreen(
+                        ThiaCoreScreen(
                             assistantState = assistantState,
                             liveAudioFlow = viewModel.liveAudio,
                             batterySaverMode = settings.batterySaverMode,

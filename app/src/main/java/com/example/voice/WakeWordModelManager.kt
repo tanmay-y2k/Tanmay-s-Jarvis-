@@ -11,7 +11,7 @@ import java.io.FileOutputStream
 /**
  * Manages the custom trained Picovoice Porcupine `.ppn` wake-word model file for "Thia".
  *
- * IMPORTANT: Changing a string from "Hey Jarvis" to "Thia" does NOT create a trained wake-word model.
+ * IMPORTANT: A wake word requires a genuinely trained custom `.ppn` model rather than just a text label.
  * This manager integrates a real `.ppn` binary trained for "Thia" on Picovoice Console:
  * 1. Automatically extracts a bundled `app/src/main/assets/wakeword/thia_en_android.ppn` if present, OR
  * 2. Allows importing a user-trained `.ppn` file directly on the phone via Settings -> Import "Thia" .ppn Model.

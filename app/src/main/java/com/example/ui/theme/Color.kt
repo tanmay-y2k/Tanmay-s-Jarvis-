@@ -2,7 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// ==================== JARVIS ARC NEURAL PALETTE ====================
+// ==================== THIA ARC NEURAL PALETTE ====================
 // Deep void obsidian surfaces for a high-contrast futuristic HUD aesthetic
 val VoidObsidian = Color(0xFF050914)
 val DeepSpace = Color(0xFF0A1122)

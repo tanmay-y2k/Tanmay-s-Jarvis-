@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.jarvis.kxmpzq"
+    applicationId = "com.aistudio.thia.kxmpzq"
     minSdk = 26
     targetSdk = 36
     versionCode = 1
@@ -131,7 +131,7 @@ dependencies {
   implementation(libs.vosk.android)
   implementation("net.java.dev.jna:jna:5.13.0@aar")
 
-  // Offline Wake Word: Picovoice Porcupine ("Jarvis" built-in keyword)
+  // Offline Wake Word: Picovoice Porcupine (custom "Thia" .ppn model)
   implementation(libs.porcupine.android)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)

@@ -28,7 +28,7 @@ val InterFamily = FontFamily(
     Font(R.font.inter, FontWeight.SemiBold)
 )
 
-val JarvisTypography = Typography(
+val ThiaTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = SpaceGroteskFamily,
         fontWeight = FontWeight.Bold,

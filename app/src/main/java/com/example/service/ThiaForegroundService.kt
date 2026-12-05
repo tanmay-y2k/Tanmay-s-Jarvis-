@@ -21,14 +21,14 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.example.JarvisApplication
 import com.example.MainActivity
 import com.example.R
-import com.example.data.prefs.JarvisSettings
+import com.example.ThiaApplication
+import com.example.data.prefs.ThiaSettings
 import com.example.nlp.RecognitionCandidate
 import com.example.voice.AssistantMode
-import com.example.voice.JarvisStateHolder
 import com.example.voice.OfflineVoicePipeline
+import com.example.voice.ThiaStateHolder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,14 +40,15 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Compliant always-on offline microphone Foreground Service (`foregroundServiceType="microphone"`) for THIA.
+ * Compliant always-on offline microphone Foreground Service (`foregroundServiceType="microphone"`)
+ * for Thia (Tanmay's Hands-free Intelligent Assistant).
  *
  * Preserves ultra-fast wake-to-command responsiveness while adding:
  * - Silent 3-second no-speech return to STANDBY (no spoken reply).
  * - Adaptive strictness tracking on empty/dismissed wakes (`recordFalseOrEmptyWake()`).
  * - Full support for follow-up conversations (confirmations, learning, and Wi-Fi consent for online answers).
  */
-class JarvisForegroundService : Service() {
+class ThiaForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var pipeline: OfflineVoicePipeline
@@ -65,8 +66,8 @@ class JarvisForegroundService : Service() {
     @Volatile
     private var stoppedExplicitly: Boolean = false
 
-    private val app: JarvisApplication
-        get() = application as JarvisApplication
+    private val app: ThiaApplication
+        get() = application as ThiaApplication
 
     override fun onCreate() {
         super.onCreate()
@@ -94,7 +95,7 @@ class JarvisForegroundService : Service() {
                 listeningLoopJob?.cancel()
                 pipeline.stopActiveCapture()
                 app.musicController.setVoiceCaptureDucked(false)
-                JarvisStateHolder.resetLiveAudio()
+                ThiaStateHolder.resetLiveAudio()
                 releaseCpuWakeLock()
                 updateStateAndNotification(
                     mode = AssistantMode.PAUSED,
@@ -118,7 +119,7 @@ class JarvisForegroundService : Service() {
                 return START_STICKY
             }
             ACTION_RELOAD_SETTINGS -> {
-                if (JarvisStateHolder.state.value.isServiceRunning && !isPaused) {
+                if (ThiaStateHolder.state.value.isServiceRunning && !isPaused) {
                     listeningLoopJob?.cancel()
                     pipeline.stopActiveCapture()
                     startListeningLoop()
@@ -153,7 +154,7 @@ class JarvisForegroundService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (!hasMic) {
-            JarvisStateHolder.update {
+            ThiaStateHolder.update {
                 it.copy(
                     isServiceRunning = false,
                     isMicActive = false,
@@ -167,7 +168,7 @@ class JarvisForegroundService : Service() {
         }
 
         val notification = buildNotification(
-            mode = JarvisStateHolder.state.value.mode,
+            mode = ThiaStateHolder.state.value.mode,
             subtitle = "Starting Thia offline voice core..."
         )
 
@@ -181,11 +182,11 @@ class JarvisForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-            JarvisStateHolder.update { it.copy(isServiceRunning = true) }
+            ThiaStateHolder.update { it.copy(isServiceRunning = true) }
             true
         } catch (e: Exception) {
             Log.e(TAG, "Cannot promote microphone foreground service from current state", e)
-            JarvisStateHolder.update {
+            ThiaStateHolder.update {
                 it.copy(
                     isServiceRunning = false,
                     isMicActive = false,
@@ -210,7 +211,7 @@ class JarvisForegroundService : Service() {
 
             val settings = app.preferences.getSettingsOnce()
             OfflineVoicePipeline.setLiveSensitivity(settings.wakeSensitivity)
-            JarvisStateHolder.setLiteMode(settings.liteMode)
+            ThiaStateHolder.setLiteMode(settings.liteMode)
             app.ttsEngine.updateVoiceParams(
                 rate = settings.speechRate,
                 pitchValue = settings.ttsPitch,
@@ -231,7 +232,7 @@ class JarvisForegroundService : Service() {
             val customPpn = app.wakeWordModelManager.ensureCustomPpnReady()
             val androidSttReady = pipeline.isAndroidOfflineSttAvailable()
 
-            JarvisStateHolder.update {
+            ThiaStateHolder.update {
                 it.copy(
                     isModelInstalled = voskLoaded,
                     hasCustomPpnModel = customPpn != null,
@@ -258,8 +259,8 @@ class JarvisForegroundService : Service() {
 
                     if (!shouldSkipWake) {
                         if (!currentSettings.wakeWordEnabled) {
-                            JarvisStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
-                            JarvisStateHolder.resetLiveAudio()
+                            ThiaStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
+                            ThiaStateHolder.resetLiveAudio()
                             updateStateAndNotification(
                                 mode = AssistantMode.STANDBY_WAKE_WORD,
                                 detail = "Wake word disabled • Tap orb or Listen Now to speak"
@@ -269,8 +270,8 @@ class JarvisForegroundService : Service() {
                         }
 
                         if (!canWakeWord) {
-                            JarvisStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
-                            JarvisStateHolder.resetLiveAudio()
+                            ThiaStateHolder.update { it.copy(isWakeWordArmed = false, isMicActive = false) }
+                            ThiaStateHolder.resetLiveAudio()
                             updateStateAndNotification(
                                 mode = if (androidSttReady) AssistantMode.STANDBY_WAKE_WORD else AssistantMode.MODEL_MISSING,
                                 detail = if (androidSttReady) {
@@ -292,19 +293,19 @@ class JarvisForegroundService : Service() {
                             settings = currentSettings,
                             onWakeDetected = {
                                 playActivationChime()
-                                JarvisStateHolder.updatePartialTranscript("")
+                                ThiaStateHolder.updatePartialTranscript("")
                                 updateStateAndNotification(
                                     mode = AssistantMode.LISTENING_COMMAND,
                                     detail = "Listening (${currentSettings.speechLanguage.bcp47}) • Say \"nothing\" to cancel"
                                 )
                             },
-                            onAmplitude = { amp -> JarvisStateHolder.updateAmplitude(amp) },
-                            onPartialTranscript = { partial -> JarvisStateHolder.updatePartialTranscript(partial) },
+                            onAmplitude = { amp -> ThiaStateHolder.updateAmplitude(amp) },
+                            onPartialTranscript = { partial -> ThiaStateHolder.updatePartialTranscript(partial) },
                             onWakeEngineResolved = { label ->
-                                JarvisStateHolder.update { it.copy(activeWakeEngineLabel = label) }
+                                ThiaStateHolder.update { it.copy(activeWakeEngineLabel = label) }
                             },
                             onSpeechEngineResolved = { label ->
-                                JarvisStateHolder.update { it.copy(activeSpeechEngineLabel = label) }
+                                ThiaStateHolder.update { it.copy(activeSpeechEngineLabel = label) }
                             }
                         )
 
@@ -318,7 +319,7 @@ class JarvisForegroundService : Service() {
                             capturedInSingleStream = wakeOutcome.candidates
                         } else if (currentSettings.speakWakeReply) {
                             val ack = app.conversationEngine.wakeAck(currentSettings.responseLanguage)
-                            JarvisStateHolder.update { it.copy(lastAssistantReply = ack) }
+                            ThiaStateHolder.update { it.copy(lastAssistantReply = ack) }
                             app.ttsEngine.speakAndAwait(ack)
                         }
                     } else {
@@ -340,7 +341,7 @@ class JarvisForegroundService : Service() {
                     throw ce
                 } catch (t: Throwable) {
                     Log.e(TAG, "Recovered from unexpected voice loop error", t)
-                    JarvisStateHolder.resetLiveAudio()
+                    ThiaStateHolder.resetLiveAudio()
                     updateStateAndNotification(
                         mode = AssistantMode.STANDBY_WAKE_WORD,
                         detail = "Recovered from audio hiccup • Say \"Thia\""
@@ -352,10 +353,10 @@ class JarvisForegroundService : Service() {
     }
 
     private suspend fun captureAndExecuteOnce(
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         triggeredByWake: Boolean
     ): Boolean {
-        JarvisStateHolder.updatePartialTranscript("")
+        ThiaStateHolder.updatePartialTranscript("")
         updateStateAndNotification(
             mode = AssistantMode.LISTENING_COMMAND,
             detail = "Listening (${settings.speechLanguage.bcp47}) • Say \"nothing\" to cancel"
@@ -363,10 +364,10 @@ class JarvisForegroundService : Service() {
 
         val candidates = pipeline.listenForCommandCandidates(
             settings = settings,
-            onAmplitude = { amp -> JarvisStateHolder.updateAmplitude(amp) },
-            onPartialTranscript = { partial -> JarvisStateHolder.updatePartialTranscript(partial) },
+            onAmplitude = { amp -> ThiaStateHolder.updateAmplitude(amp) },
+            onPartialTranscript = { partial -> ThiaStateHolder.updatePartialTranscript(partial) },
             onEngineResolved = { label ->
-                JarvisStateHolder.update { it.copy(activeSpeechEngineLabel = label) }
+                ThiaStateHolder.update { it.copy(activeSpeechEngineLabel = label) }
             }
         )
 
@@ -383,7 +384,7 @@ class JarvisForegroundService : Service() {
             if (triggeredByWake) {
                 pipeline.recordFalseOrEmptyWake()
             }
-            JarvisStateHolder.resetLiveAudio()
+            ThiaStateHolder.resetLiveAudio()
             updateStateAndNotification(
                 mode = AssistantMode.STANDBY_WAKE_WORD,
                 detail = "Offline standby • Say \"Thia\""
@@ -418,8 +419,8 @@ class JarvisForegroundService : Service() {
         allowSecondPass: Boolean
     ): Boolean {
         val primaryText = candidates.firstOrNull()?.text.orEmpty()
-        JarvisStateHolder.resetLiveAudio()
-        JarvisStateHolder.update {
+        ThiaStateHolder.resetLiveAudio()
+        ThiaStateHolder.update {
             it.copy(lastFinalTranscript = primaryText)
         }
         updateStateAndNotification(
@@ -457,7 +458,7 @@ class JarvisForegroundService : Service() {
         // Silent dismissal ("nothing" / "kuch nahi" / 8+ word casual family sentence):
         // return quietly to STANDBY with NO spoken reply.
         if (result.silentDismiss) {
-            JarvisStateHolder.resetLiveAudio()
+            ThiaStateHolder.resetLiveAudio()
             updateStateAndNotification(
                 mode = AssistantMode.STANDBY_WAKE_WORD,
                 detail = "Offline standby • Say \"Thia\""
@@ -466,7 +467,7 @@ class JarvisForegroundService : Service() {
         }
 
         if (result.spokenResponse.isNotBlank()) {
-            JarvisStateHolder.update {
+            ThiaStateHolder.update {
                 it.copy(lastAssistantReply = result.spokenResponse)
             }
         }
@@ -490,7 +491,7 @@ class JarvisForegroundService : Service() {
                     if (result.keepMusicPlayingAfterReply) {
                         app.musicController.ensurePlayingAfterAssistantSpeech()
                     }
-                    if (JarvisStateHolder.state.value.mode == AssistantMode.SPEAKING && !isPaused) {
+                    if (ThiaStateHolder.state.value.mode == AssistantMode.SPEAKING && !isPaused) {
                         updateStateAndNotification(
                             mode = AssistantMode.STANDBY_WAKE_WORD,
                             detail = "Offline standby • Say \"Thia\""
@@ -514,7 +515,7 @@ class JarvisForegroundService : Service() {
     }
 
     private fun updateStateAndNotification(mode: AssistantMode, detail: String) {
-        JarvisStateHolder.update {
+        ThiaStateHolder.update {
             it.copy(
                 isServiceRunning = true,
                 mode = mode,
@@ -522,7 +523,7 @@ class JarvisForegroundService : Service() {
             )
         }
         if (mode != AssistantMode.STANDBY_WAKE_WORD && mode != AssistantMode.LISTENING_COMMAND) {
-            JarvisStateHolder.updateAmplitude(0f)
+            ThiaStateHolder.updateAmplitude(0f)
         }
         runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -562,7 +563,7 @@ class JarvisForegroundService : Service() {
     }
 
     private fun serviceActionPendingIntent(action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(this, JarvisForegroundService::class.java).setAction(action)
+        val intent = Intent(this, ThiaForegroundService::class.java).setAction(action)
         return PendingIntent.getService(
             this,
             requestCode,
@@ -592,9 +593,9 @@ class JarvisForegroundService : Service() {
         pipeline.stopActiveCapture()
         app.musicController.setVoiceCaptureDucked(false)
         app.ttsEngine.stopSpeaking()
-        JarvisStateHolder.resetLiveAudio()
+        ThiaStateHolder.resetLiveAudio()
         releaseCpuWakeLock()
-        JarvisStateHolder.update {
+        ThiaStateHolder.update {
             it.copy(
                 isServiceRunning = false,
                 isMicActive = false,
@@ -633,8 +634,8 @@ class JarvisForegroundService : Service() {
         pipeline.releaseModel()
         releaseCpuWakeLock()
         serviceScope.cancel()
-        JarvisStateHolder.resetLiveAudio()
-        JarvisStateHolder.update {
+        ThiaStateHolder.resetLiveAudio()
+        ThiaStateHolder.update {
             it.copy(
                 isServiceRunning = false,
                 isMicActive = false,
@@ -648,23 +649,23 @@ class JarvisForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        private const val TAG = "JarvisForegroundService"
-        const val CHANNEL_ASSISTANT_ID = "jarvis_assistant_channel"
-        const val CHANNEL_ALERTS_ID = "jarvis_alerts_channel"
+        private const val TAG = "ThiaForegroundService"
+        const val CHANNEL_ASSISTANT_ID = "thia_assistant_channel"
+        const val CHANNEL_ALERTS_ID = "thia_alerts_channel"
         private const val NOTIFICATION_ID = 4201
         private const val RESUME_ALERT_NOTIFICATION_ID = 4202
 
-        const val ACTION_START = "com.example.jarvis.ACTION_START"
-        const val ACTION_STOP = "com.example.jarvis.ACTION_STOP"
-        const val ACTION_PAUSE = "com.example.jarvis.ACTION_PAUSE"
-        const val ACTION_RESUME = "com.example.jarvis.ACTION_RESUME"
-        const val ACTION_MANUAL_LISTEN = "com.example.jarvis.ACTION_MANUAL_LISTEN"
-        const val ACTION_RELOAD_SETTINGS = "com.example.jarvis.ACTION_RELOAD_SETTINGS"
-        const val ACTION_EXECUTE_TEXT = "com.example.jarvis.ACTION_EXECUTE_TEXT"
+        const val ACTION_START = "com.example.thia.ACTION_START"
+        const val ACTION_STOP = "com.example.thia.ACTION_STOP"
+        const val ACTION_PAUSE = "com.example.thia.ACTION_PAUSE"
+        const val ACTION_RESUME = "com.example.thia.ACTION_RESUME"
+        const val ACTION_MANUAL_LISTEN = "com.example.thia.ACTION_MANUAL_LISTEN"
+        const val ACTION_RELOAD_SETTINGS = "com.example.thia.ACTION_RELOAD_SETTINGS"
+        const val ACTION_EXECUTE_TEXT = "com.example.thia.ACTION_EXECUTE_TEXT"
         const val EXTRA_COMMAND_TEXT = "extra_command_text"
 
         fun startService(context: Context): Boolean {
-            val intent = Intent(context, JarvisForegroundService::class.java).setAction(ACTION_START)
+            val intent = Intent(context, ThiaForegroundService::class.java).setAction(ACTION_START)
             return try {
                 ContextCompat.startForegroundService(context, intent)
                 true
@@ -675,27 +676,27 @@ class JarvisForegroundService : Service() {
         }
 
         fun stopService(context: Context) {
-            val intent = Intent(context, JarvisForegroundService::class.java).setAction(ACTION_STOP)
+            val intent = Intent(context, ThiaForegroundService::class.java).setAction(ACTION_STOP)
             runCatching { context.startService(intent) }
         }
 
         fun pauseMic(context: Context) {
-            val intent = Intent(context, JarvisForegroundService::class.java).setAction(ACTION_PAUSE)
+            val intent = Intent(context, ThiaForegroundService::class.java).setAction(ACTION_PAUSE)
             runCatching { context.startService(intent) }
         }
 
         fun resumeMic(context: Context) {
-            val intent = Intent(context, JarvisForegroundService::class.java).setAction(ACTION_RESUME)
+            val intent = Intent(context, ThiaForegroundService::class.java).setAction(ACTION_RESUME)
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun reloadSettings(context: Context) {
-            val intent = Intent(context, JarvisForegroundService::class.java).setAction(ACTION_RELOAD_SETTINGS)
+            val intent = Intent(context, ThiaForegroundService::class.java).setAction(ACTION_RELOAD_SETTINGS)
             runCatching { context.startService(intent) }
         }
 
         fun triggerManualListen(context: Context) {
-            val intent = Intent(context, JarvisForegroundService::class.java).setAction(ACTION_MANUAL_LISTEN)
+            val intent = Intent(context, ThiaForegroundService::class.java).setAction(ACTION_MANUAL_LISTEN)
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
@@ -729,7 +730,7 @@ class JarvisForegroundService : Service() {
                 201,
                 Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra("auto_start_jarvis", true)
+                    putExtra("auto_start_thia", true)
                 },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )

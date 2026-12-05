@@ -4,7 +4,7 @@ import com.example.nlp.BrightnessAction
 import com.example.nlp.FuzzyMatcher
 import com.example.nlp.IntentConfidence
 import com.example.nlp.IntentParser
-import com.example.nlp.JarvisIntent
+import com.example.nlp.ThiaIntent
 import com.example.nlp.SettingsTarget
 import com.example.voice.WakeIsolationFilter
 import com.example.voice.WakeWordMatcher
@@ -22,43 +22,43 @@ class IntentParserTest {
 
     @Test
     fun parsesAccidentalWakeDismissal() {
-        assertEquals(JarvisIntent.DismissWake, IntentParser.parse("nothing"))
-        assertEquals(JarvisIntent.DismissWake, IntentParser.parse("Thia nothing"))
-        assertEquals(JarvisIntent.DismissWake, IntentParser.parse("kuch nahi"))
-        assertEquals(JarvisIntent.DismissWake, IntentParser.parse("never mind"))
-        assertEquals(JarvisIntent.DismissWake, IntentParser.parse("chhodo"))
-        assertEquals(JarvisIntent.DismissWake, IntentParser.parse("कुछ नहीं"))
+        assertEquals(ThiaIntent.DismissWake, IntentParser.parse("nothing"))
+        assertEquals(ThiaIntent.DismissWake, IntentParser.parse("Thia nothing"))
+        assertEquals(ThiaIntent.DismissWake, IntentParser.parse("kuch nahi"))
+        assertEquals(ThiaIntent.DismissWake, IntentParser.parse("never mind"))
+        assertEquals(ThiaIntent.DismissWake, IntentParser.parse("chhodo"))
+        assertEquals(ThiaIntent.DismissWake, IntentParser.parse("कुछ नहीं"))
     }
 
     @Test
     fun parsesIndianEnglishHinglishAndHindiCommands() {
-        assertEquals(JarvisIntent.LaunchApp("whatsapp"), IntentParser.parse("Open WhatsApp."))
-        assertEquals(JarvisIntent.LaunchApp("youtube"), IntentParser.parse("YouTube kholo."))
-        assertEquals(JarvisIntent.LaunchApp("chrome"), IntentParser.parse("Chrome open kar."))
-        assertEquals(JarvisIntent.LaunchApp("calculator"), IntentParser.parse("Calculator kholo."))
-        assertEquals(JarvisIntent.SetFlashlight(true), IntentParser.parse("Torch on karo."))
-        assertEquals(JarvisIntent.OpenSystemSettings(SettingsTarget.BLUETOOTH), IntentParser.parse("Mera Bluetooth on kar do."))
-        assertEquals(JarvisIntent.TellTime, IntentParser.parse("Aaj ka time kya hai?"))
-        assertEquals(JarvisIntent.TellBattery, IntentParser.parse("What is the battery percentage?"))
-        assertEquals(JarvisIntent.VolumeDown, IntentParser.parse("Volume thoda kam karo."))
+        assertEquals(ThiaIntent.LaunchApp("whatsapp"), IntentParser.parse("Open WhatsApp."))
+        assertEquals(ThiaIntent.LaunchApp("youtube"), IntentParser.parse("YouTube kholo."))
+        assertEquals(ThiaIntent.LaunchApp("chrome"), IntentParser.parse("Chrome open kar."))
+        assertEquals(ThiaIntent.LaunchApp("calculator"), IntentParser.parse("Calculator kholo."))
+        assertEquals(ThiaIntent.SetFlashlight(true), IntentParser.parse("Torch on karo."))
+        assertEquals(ThiaIntent.OpenSystemSettings(SettingsTarget.BLUETOOTH), IntentParser.parse("Mera Bluetooth on kar do."))
+        assertEquals(ThiaIntent.TellTime, IntentParser.parse("Aaj ka time kya hai?"))
+        assertEquals(ThiaIntent.TellBattery, IntentParser.parse("What is the battery percentage?"))
+        assertEquals(ThiaIntent.VolumeDown, IntentParser.parse("Volume thoda kam karo."))
     }
 
     @Test
     fun parsesSynonymsFlexibleOrderAndFillers() {
-        assertEquals(JarvisIntent.SetFlashlight(true), IntentParser.parse("batti jala do please yaar"))
-        assertEquals(JarvisIntent.SetFlashlight(false), IntentParser.parse("zara roshni... nahi torch band kar do"))
-        assertEquals(JarvisIntent.SetFlashlight(false), IntentParser.parse("light off kar do na"))
-        assertEquals(JarvisIntent.LockScreen, IntentParser.parse("phone band karo"))
-        assertEquals(JarvisIntent.LockScreen, IntentParser.parse("display band"))
-        assertEquals(JarvisIntent.VolumeUp, IntentParser.parse("thoda tez kar do awaaz yaar"))
-        assertEquals(JarvisIntent.VolumeUp, IntentParser.parse("sound increase please"))
-        assertEquals(JarvisIntent.VolumeDown, IntentParser.parse("awaaz kam kar do"))
-        assertEquals(JarvisIntent.CallContact("rohit"), IntentParser.parse("zara rohit ko phone lagao"))
-        assertEquals(JarvisIntent.LaunchApp("youtube"), IntentParser.parse("chalu karo youtube please"))
-        assertEquals(JarvisIntent.ResumeMusic, IntentParser.parse("gaana lagao"))
-        assertEquals(JarvisIntent.ResumeMusic, IntentParser.parse("song chalao"))
-        assertEquals(JarvisIntent.ResumeMusic, IntentParser.parse("music baja"))
-        assertEquals(JarvisIntent.PlaySong("kesariya"), IntentParser.parse("sunao kesariya"))
+        assertEquals(ThiaIntent.SetFlashlight(true), IntentParser.parse("batti jala do please yaar"))
+        assertEquals(ThiaIntent.SetFlashlight(false), IntentParser.parse("zara roshni... nahi torch band kar do"))
+        assertEquals(ThiaIntent.SetFlashlight(false), IntentParser.parse("light off kar do na"))
+        assertEquals(ThiaIntent.LockScreen, IntentParser.parse("phone band karo"))
+        assertEquals(ThiaIntent.LockScreen, IntentParser.parse("display band"))
+        assertEquals(ThiaIntent.VolumeUp, IntentParser.parse("thoda tez kar do awaaz yaar"))
+        assertEquals(ThiaIntent.VolumeUp, IntentParser.parse("sound increase please"))
+        assertEquals(ThiaIntent.VolumeDown, IntentParser.parse("awaaz kam kar do"))
+        assertEquals(ThiaIntent.CallContact("rohit"), IntentParser.parse("zara rohit ko phone lagao"))
+        assertEquals(ThiaIntent.LaunchApp("youtube"), IntentParser.parse("chalu karo youtube please"))
+        assertEquals(ThiaIntent.ResumeMusic, IntentParser.parse("gaana lagao"))
+        assertEquals(ThiaIntent.ResumeMusic, IntentParser.parse("song chalao"))
+        assertEquals(ThiaIntent.ResumeMusic, IntentParser.parse("music baja"))
+        assertEquals(ThiaIntent.PlaySong("kesariya"), IntentParser.parse("sunao kesariya"))
     }
 
     @Test
@@ -66,7 +66,7 @@ class IntentParserTest {
         // Offline time/battery commands MUST stay high confidence, never routed to AskAi
         val timeRes = IntentParser.parseWithConfidence("Aaj ka time kya hai?")
         assertEquals(IntentConfidence.HIGH, timeRes.confidence)
-        assertEquals(JarvisIntent.TellTime, timeRes.intent)
+        assertEquals(ThiaIntent.TellTime, timeRes.intent)
 
         // Open-ended questions produce LOW offline match + looksLikeQuestion = true
         val wikiRes = IntentParser.parseWithConfidence("who is the prime minister of india")
@@ -83,30 +83,30 @@ class IntentParserTest {
 
     @Test
     fun parsesDeviceControlsAlarmsTimersBrightnessAndNavigation() {
-        assertEquals(JarvisIntent.OpenSystemSettings(SettingsTarget.WIFI), IntentParser.parse("open wifi settings"))
-        assertEquals(JarvisIntent.OpenSystemSettings(SettingsTarget.LOCATION), IntentParser.parse("open location settings"))
-        assertEquals(JarvisIntent.OpenSystemSettings(SettingsTarget.DISPLAY), IntentParser.parse("display settings"))
-        assertEquals(JarvisIntent.AdjustBrightness(BrightnessAction.SET, 70), IntentParser.parse("set brightness to 70 percent"))
-        assertEquals(JarvisIntent.AdjustBrightness(BrightnessAction.UP), IntentParser.parse("increase brightness"))
-        assertEquals(JarvisIntent.SetTimer(300), IntentParser.parse("set a timer for 5 minutes"))
-        assertEquals(JarvisIntent.SetAlarm(7, 30), IntentParser.parse("set alarm for 7:30 am"))
-        assertEquals(JarvisIntent.SetDoNotDisturb(true), IntentParser.parse("turn on do not disturb"))
-        assertEquals(JarvisIntent.GoHome, IntentParser.parse("go to home screen"))
-        assertEquals(JarvisIntent.OpenRecents, IntentParser.parse("open recent apps"))
-        assertEquals(JarvisIntent.CloseCurrentApp, IntentParser.parse("close this app"))
+        assertEquals(ThiaIntent.OpenSystemSettings(SettingsTarget.WIFI), IntentParser.parse("open wifi settings"))
+        assertEquals(ThiaIntent.OpenSystemSettings(SettingsTarget.LOCATION), IntentParser.parse("open location settings"))
+        assertEquals(ThiaIntent.OpenSystemSettings(SettingsTarget.DISPLAY), IntentParser.parse("display settings"))
+        assertEquals(ThiaIntent.AdjustBrightness(BrightnessAction.SET, 70), IntentParser.parse("set brightness to 70 percent"))
+        assertEquals(ThiaIntent.AdjustBrightness(BrightnessAction.UP), IntentParser.parse("increase brightness"))
+        assertEquals(ThiaIntent.SetTimer(300), IntentParser.parse("set a timer for 5 minutes"))
+        assertEquals(ThiaIntent.SetAlarm(7, 30), IntentParser.parse("set alarm for 7:30 am"))
+        assertEquals(ThiaIntent.SetDoNotDisturb(true), IntentParser.parse("turn on do not disturb"))
+        assertEquals(ThiaIntent.GoHome, IntentParser.parse("go to home screen"))
+        assertEquals(ThiaIntent.OpenRecents, IntentParser.parse("open recent apps"))
+        assertEquals(ThiaIntent.CloseCurrentApp, IntentParser.parse("close this app"))
     }
 
     @Test
     fun parsesCallsMusicAndConfirmation() {
-        assertEquals(JarvisIntent.CallContact("alice smith"), IntentParser.parse("Thia call Alice Smith"))
-        assertEquals(JarvisIntent.ConfirmSelection(0), IntentParser.parse("one", expectingConfirmation = true))
-        assertEquals(JarvisIntent.ConfirmSelection(1), IntentParser.parse("second", expectingConfirmation = true))
-        assertEquals(JarvisIntent.CancelPendingAction, IntentParser.parse("cancel", expectingConfirmation = true))
-        assertEquals(JarvisIntent.PlayLikedSongs, IntentParser.parse("play my liked songs"))
-        assertEquals(JarvisIntent.PlayPlaylist("workout"), IntentParser.parse("play playlist workout"))
-        assertEquals(JarvisIntent.PlaySong("believer"), IntentParser.parse("play believer"))
-        assertEquals(JarvisIntent.LikeCurrentSong, IntentParser.parse("like this song"))
-        assertEquals(JarvisIntent.RepeatLastAction, IntentParser.parse("thoda aur"))
+        assertEquals(ThiaIntent.CallContact("alice smith"), IntentParser.parse("Thia call Alice Smith"))
+        assertEquals(ThiaIntent.ConfirmSelection(0), IntentParser.parse("one", expectingConfirmation = true))
+        assertEquals(ThiaIntent.ConfirmSelection(1), IntentParser.parse("second", expectingConfirmation = true))
+        assertEquals(ThiaIntent.CancelPendingAction, IntentParser.parse("cancel", expectingConfirmation = true))
+        assertEquals(ThiaIntent.PlayLikedSongs, IntentParser.parse("play my liked songs"))
+        assertEquals(ThiaIntent.PlayPlaylist("workout"), IntentParser.parse("play playlist workout"))
+        assertEquals(ThiaIntent.PlaySong("believer"), IntentParser.parse("play believer"))
+        assertEquals(ThiaIntent.LikeCurrentSong, IntentParser.parse("like this song"))
+        assertEquals(ThiaIntent.RepeatLastAction, IntentParser.parse("thoda aur"))
     }
 
     @Test

@@ -12,7 +12,7 @@ import java.lang.ref.WeakReference
  *
  * Privacy guarantee: Thia NEVER inspects, stores, or uploads screen content.
  */
-class JarvisAccessibilityService : AccessibilityService() {
+class ThiaAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -34,7 +34,7 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     companion object {
         @Volatile
-        private var instanceRef: WeakReference<JarvisAccessibilityService>? = null
+        private var instanceRef: WeakReference<ThiaAccessibilityService>? = null
 
         fun isConnected(): Boolean = instanceRef?.get() != null
 

@@ -61,10 +61,10 @@ data class AssistantRuntimeState(
 )
 
 /**
- * Thread-safe process-wide state bus bridging [com.example.service.JarvisForegroundService]
+ * Thread-safe process-wide state bus bridging [com.example.service.ThiaForegroundService]
  * and the Jetpack Compose UI layer.
  */
-object JarvisStateHolder {
+object ThiaStateHolder {
     private const val LITE_UI_THROTTLE_MS = 100L // ~10 updates/sec in Lite mode for Snapdragon 435
     private const val NORMAL_UI_THROTTLE_MS = 66L // ~15 updates/sec max when Lite mode is off
 

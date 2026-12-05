@@ -26,7 +26,7 @@ import com.example.diagnostics.CrashLogger
  * - Uses [ConsecutiveErrorGuard] (3-error cap) so corrupt/unsupported audio files never loop forever.
  */
 @OptIn(UnstableApi::class)
-class JarvisMusicService : MediaSessionService() {
+class ThiaMusicService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private val errorGuard = ConsecutiveErrorGuard(maxConsecutiveErrors = 3)
@@ -37,15 +37,15 @@ class JarvisMusicService : MediaSessionService() {
         runCatching {
             setListener(object : Listener {
                 override fun onForegroundServiceStartNotAllowedException() {
-                    Log.w(TAG, "ForegroundServiceStartNotAllowedException intercepted safely in JarvisMusicService")
+                    Log.w(TAG, "ForegroundServiceStartNotAllowedException intercepted safely in ThiaMusicService")
                     CrashLogger.logMusicStep(
-                        "JarvisMusicService: ForegroundServiceStartNotAllowedException blocked by OS — kept alive safely"
+                        "ThiaMusicService: ForegroundServiceStartNotAllowedException blocked by OS — kept alive safely"
                     )
                 }
             })
         }.onFailure { err ->
             Log.w(TAG, "Failed to register MediaSessionService.Listener", err)
-            CrashLogger.logMusicStep("JarvisMusicService setListener warning: ${err.message}")
+            CrashLogger.logMusicStep("ThiaMusicService setListener warning: ${err.message}")
         }
 
         try {
@@ -107,10 +107,10 @@ class JarvisMusicService : MediaSessionService() {
                 .setId("thia_service_music")
                 .setSessionActivity(sessionActivityIntent)
                 .build()
-            CrashLogger.logMusicStep("JarvisMusicService created successfully")
+            CrashLogger.logMusicStep("ThiaMusicService created successfully")
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to initialize MediaSessionService safely", t)
-            CrashLogger.logMusicStep("JarvisMusicService onCreate ERROR: ${t.javaClass.simpleName}: ${t.message}")
+            CrashLogger.logMusicStep("ThiaMusicService onCreate ERROR: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -118,8 +118,8 @@ class JarvisMusicService : MediaSessionService() {
         return try {
             super.onStartCommand(intent, flags, startId)
         } catch (t: Throwable) {
-            Log.e(TAG, "JarvisMusicService onStartCommand caught safely", t)
-            CrashLogger.logMusicStep("JarvisMusicService onStartCommand ERROR: ${t.javaClass.simpleName}: ${t.message}")
+            Log.e(TAG, "ThiaMusicService onStartCommand caught safely", t)
+            CrashLogger.logMusicStep("ThiaMusicService onStartCommand ERROR: ${t.javaClass.simpleName}: ${t.message}")
             START_NOT_STICKY
         }
     }
@@ -129,8 +129,8 @@ class JarvisMusicService : MediaSessionService() {
             super.onUpdateNotification(session, startInForegroundRequired)
         } catch (t: Throwable) {
             // Protects against Android 12–15 FGS restrictions and POST_NOTIFICATIONS denial on custom ROMs
-            Log.w(TAG, "JarvisMusicService notification update suppressed safely", t)
-            CrashLogger.logMusicStep("JarvisMusicService notification error (continuing audio): ${t.javaClass.simpleName}: ${t.message}")
+            Log.w(TAG, "ThiaMusicService notification update suppressed safely", t)
+            CrashLogger.logMusicStep("ThiaMusicService notification error (continuing audio): ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -155,13 +155,13 @@ class JarvisMusicService : MediaSessionService() {
                 release()
             }
         }.onFailure { err ->
-            Log.w(TAG, "Error releasing JarvisMusicService", err)
+            Log.w(TAG, "Error releasing ThiaMusicService", err)
         }
         mediaSession = null
         super.onDestroy()
     }
 
     companion object {
-        private const val TAG = "JarvisMusicService"
+        private const val TAG = "ThiaMusicService"
     }
 }

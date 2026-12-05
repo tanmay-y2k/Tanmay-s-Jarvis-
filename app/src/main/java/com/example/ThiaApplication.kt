@@ -4,19 +4,21 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import com.example.data.CustomCommandRepository
 import com.example.data.LearnedPhraseRepository
-import com.example.data.db.JarvisDatabase
-import com.example.data.prefs.JarvisPreferences
+import com.example.data.db.ThiaDatabase
+import com.example.data.prefs.ResponseLanguage
+import com.example.data.prefs.SpeechLanguage
+import com.example.data.prefs.ThiaPreferences
 import com.example.diagnostics.CrashLogger
 import com.example.music.MediaStoreAudioScanner
 import com.example.music.MusicController
 import com.example.music.MusicRepository
 import com.example.nlp.ConversationEngine
 import com.example.nlp.VocabularyManager
-import com.example.service.JarvisForegroundService
+import com.example.service.ThiaForegroundService
 import com.example.system.AppLauncherManager
 import com.example.system.DeviceCommandExecutor
-import com.example.voice.JarvisStateHolder
-import com.example.voice.JarvisTtsEngine
+import com.example.voice.ThiaStateHolder
+import com.example.voice.ThiaTtsEngine
 import com.example.voice.VoskModelManager
 import com.example.voice.WakeWordModelManager
 import kotlinx.coroutines.CoroutineScope
@@ -25,21 +27,22 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Custom Application container providing lightweight constructor-injected singletons
- * shared across Activities, ViewModels, Services, and BroadcastReceivers.
+ * Custom Application container for Thia (Tanmay's Hands-free Intelligent Assistant)
+ * providing lightweight constructor-injected singletons shared across Activities, ViewModels,
+ * Services, and BroadcastReceivers.
  *
  * Low-end (3 GB RAM) optimizations:
  * - Zero heavy IO/PackageManager/TTS/vocabulary work on the Main thread inside [onCreate].
  * - Installs [CrashLogger] first to capture uncaught crashes and Android 11+ exit reasons.
  * - Implements [onTrimMemory] to release non-essential caches gracefully under RAM pressure.
  */
-class JarvisApplication : Application() {
+class ThiaApplication : Application() {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    lateinit var database: JarvisDatabase
+    lateinit var database: ThiaDatabase
         private set
-    lateinit var preferences: JarvisPreferences
+    lateinit var preferences: ThiaPreferences
         private set
     lateinit var audioScanner: MediaStoreAudioScanner
         private set
@@ -57,7 +60,7 @@ class JarvisApplication : Application() {
         private set
     lateinit var wakeWordModelManager: WakeWordModelManager
         private set
-    lateinit var ttsEngine: JarvisTtsEngine
+    lateinit var ttsEngine: ThiaTtsEngine
         private set
     lateinit var conversationEngine: ConversationEngine
         private set
@@ -69,10 +72,10 @@ class JarvisApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLogger.install(this)
-        JarvisForegroundService.ensureNotificationChannels(this)
+        ThiaForegroundService.ensureNotificationChannels(this)
 
-        database = JarvisDatabase.getInstance(this)
-        preferences = JarvisPreferences(this)
+        database = ThiaDatabase.getInstance(this)
+        preferences = ThiaPreferences(this)
         audioScanner = MediaStoreAudioScanner(this)
         musicRepository = MusicRepository(audioScanner, database.musicDao())
         customCommandRepository = CustomCommandRepository(database.customCommandDao())
@@ -81,7 +84,7 @@ class JarvisApplication : Application() {
         appLauncherManager = AppLauncherManager(this)
         voskModelManager = VoskModelManager(this)
         wakeWordModelManager = WakeWordModelManager(this)
-        ttsEngine = JarvisTtsEngine(this)
+        ttsEngine = ThiaTtsEngine(this)
         conversationEngine = ConversationEngine()
         vocabularyManager = VocabularyManager(
             context = this,
@@ -107,14 +110,14 @@ class JarvisApplication : Application() {
             appScope.launch {
                 runCatching {
                     val settings = preferences.getSettingsOnce()
-                    val hindi = settings.responseLanguage == com.example.data.prefs.ResponseLanguage.HINDI_HINGLISH ||
-                        settings.speechLanguage == com.example.data.prefs.SpeechLanguage.HINDI_IN
+                    val hindi = settings.responseLanguage == ResponseLanguage.HINDI_HINGLISH ||
+                        settings.speechLanguage == SpeechLanguage.HINDI_IN
                     val msg = if (hindi) {
                         "Music nahi baj paya. Audio files kharab ya unsupported lag rahi hain."
                     } else {
                         "Couldn't play music. These audio files seem corrupted or unsupported."
                     }
-                    JarvisStateHolder.update { it.copy(lastAssistantReply = msg) }
+                    ThiaStateHolder.update { it.copy(lastAssistantReply = msg) }
                     ttsEngine.speakAsync(msg)
                 }
             }
@@ -122,10 +125,10 @@ class JarvisApplication : Application() {
 
         // Defer all non-critical setup (exit info, starter routine, Lite/Safe mode sync, TTS warm-up, vocab) off Main thread
         appScope.launch {
-            runCatching { CrashLogger.recordHistoricalExitInfo(this@JarvisApplication) }
+            runCatching { CrashLogger.recordHistoricalExitInfo(this@ThiaApplication) }
             runCatching {
                 val settings = preferences.getSettingsOnce()
-                JarvisStateHolder.setLiteMode(settings.liteMode)
+                ThiaStateHolder.setLiteMode(settings.liteMode)
                 musicController.setSafeMusicMode(settings.safeMusicMode)
             }
             runCatching { customCommandRepository.seedStarterRoutineIfEmpty() }

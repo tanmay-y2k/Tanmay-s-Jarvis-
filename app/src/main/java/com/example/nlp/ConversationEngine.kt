@@ -48,12 +48,12 @@ class ConversationEngine {
     fun greetingReply(hindi: Boolean): String {
         val pool = if (hindi) {
             listOf(
-                "Namaste! Main Thia hoon. Boliye kya karna hai?",
+                "Namaste! Main Thia hoon, Tanmay's Hands-free Intelligent Assistant. Boliye kya karna hai?",
                 "Hello! Main taiyaar hoon. Aapki kya madad karoon?"
             )
         } else {
             listOf(
-                "Hello! I'm Thia, ready offline. How can I help?",
+                "Hello! I'm Thia, Tanmay's Hands-free Intelligent Assistant, ready offline. How can I help?",
                 "Hi there. Tell me what you'd like to do."
             )
         }

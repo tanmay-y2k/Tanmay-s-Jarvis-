@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Jarvis"
+rootProject.name = "Thia"
 
 include(":app")

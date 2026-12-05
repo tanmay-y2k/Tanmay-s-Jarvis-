@@ -27,8 +27,8 @@ import com.example.data.CustomCommandRepository
 import com.example.data.LearnedPhraseRepository
 import com.example.data.db.CustomCommandEntity
 import com.example.data.db.RoutineToggle
-import com.example.data.prefs.JarvisPreferences
-import com.example.data.prefs.JarvisSettings
+import com.example.data.prefs.ThiaPreferences
+import com.example.data.prefs.ThiaSettings
 import com.example.diagnostics.CrashLogger
 import com.example.music.MusicController
 import com.example.music.MusicRepository
@@ -37,7 +37,7 @@ import com.example.nlp.ConversationEngine
 import com.example.nlp.FuzzyMatcher
 import com.example.nlp.IntentConfidence
 import com.example.nlp.IntentParser
-import com.example.nlp.JarvisIntent
+import com.example.nlp.ThiaIntent
 import com.example.nlp.OnlineKnowledgeClient
 import com.example.nlp.ParsedIntentResult
 import com.example.nlp.RecognitionCandidate
@@ -92,7 +92,7 @@ class DeviceCommandExecutor(
     private val appLauncher: AppLauncherManager,
     private val customCommandRepository: CustomCommandRepository,
     private val learnedPhraseRepository: LearnedPhraseRepository,
-    private val preferences: JarvisPreferences,
+    private val preferences: ThiaPreferences,
     private val conversationEngine: ConversationEngine = ConversationEngine(),
     private val vocabularyManager: VocabularyManager? = null
 ) {
@@ -100,7 +100,7 @@ class DeviceCommandExecutor(
         data class Contacts(val entries: List<ContactEntry>) : PendingChoice()
         data class Apps(val entries: List<InstalledApp>) : PendingChoice()
         data class ConfirmIntent(
-            val intent: JarvisIntent,
+            val intent: ThiaIntent,
             val canonicalCommand: String,
             val actionLabel: String,
             val originalMistakenPhrase: String = ""
@@ -118,7 +118,7 @@ class DeviceCommandExecutor(
     private var pendingExpiresAtMs: Long = 0L
 
     // Tracks last repeatable action for context-aware follow-ups like "a bit more" / "thoda aur"
-    private var lastRepeatableIntent: JarvisIntent? = null
+    private var lastRepeatableIntent: ThiaIntent? = null
 
     fun hasPendingConfirmation(): Boolean {
         if (pendingChoice == null) return false
@@ -183,7 +183,7 @@ class DeviceCommandExecutor(
             )
 
             // 1. Always respect accidental-wake dismissal ("nothing", "kuch nahi") first!
-            if (parsedDirect.intent is JarvisIntent.DismissWake) {
+            if (parsedDirect.intent is ThiaIntent.DismissWake) {
                 val hadPending = hasPendingConfirmation()
                 pendingChoice = null
                 return ExecutionResult(
@@ -221,7 +221,7 @@ class DeviceCommandExecutor(
             val directLearnedMatch = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(rawText) }.getOrNull()
             if (directLearnedMatch != null) {
                 val learnedParsed = IntentParser.parseWithConfidence(directLearnedMatch.canonicalCommand)
-                if (learnedParsed.intent !is JarvisIntent.Unknown) {
+                if (learnedParsed.intent !is ThiaIntent.Unknown) {
                     val result = execute(learnedParsed.intent, useHindi)
                     runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                     return result
@@ -283,7 +283,7 @@ class DeviceCommandExecutor(
                     val altLearned = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(altText) }.getOrNull()
                     if (altLearned != null) {
                         val learnedParsed = IntentParser.parseWithConfidence(altLearned.canonicalCommand)
-                        if (learnedParsed.intent !is JarvisIntent.Unknown) {
+                        if (learnedParsed.intent !is ThiaIntent.Unknown) {
                             val result = execute(learnedParsed.intent, useHindi)
                             runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                             return result
@@ -313,7 +313,7 @@ class DeviceCommandExecutor(
                         val gLearned = runCatching { learnedPhraseRepository.findMatchingLearnedPhrase(gCand.text) }.getOrNull()
                         if (gLearned != null) {
                             val learnedParsed = IntentParser.parseWithConfidence(gLearned.canonicalCommand)
-                            if (learnedParsed.intent !is JarvisIntent.Unknown) {
+                            if (learnedParsed.intent !is ThiaIntent.Unknown) {
                                 val result = execute(learnedParsed.intent, useHindi)
                                 runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                                 return result
@@ -330,7 +330,7 @@ class DeviceCommandExecutor(
                     }.getOrNull()
 
                     if (grammarSelection != null &&
-                        grammarSelection.parsed.intent !is JarvisIntent.Unknown &&
+                        grammarSelection.parsed.intent !is ThiaIntent.Unknown &&
                         grammarSelection.parsed.confidence != IntentConfidence.LOW
                     ) {
                         bestSelection = grammarSelection.copy(
@@ -415,7 +415,7 @@ class DeviceCommandExecutor(
 
     private suspend fun handleLowConfidenceInput(
         rawText: String,
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         useHindi: Boolean,
         allowLowRetry: Boolean
     ): ExecutionResult {
@@ -445,8 +445,8 @@ class DeviceCommandExecutor(
             isDeviceOnline()
         ) {
             val mappedIntent = OnlineKnowledgeClient.classifyIntentWithGemini(rawText, settings.geminiApiKey)
-            if (mappedIntent != null && mappedIntent !is JarvisIntent.Unknown) {
-                if (mappedIntent is JarvisIntent.AskAi) {
+            if (mappedIntent != null && mappedIntent !is ThiaIntent.Unknown) {
+                if (mappedIntent is ThiaIntent.AskAi) {
                     val answer = OnlineKnowledgeClient.answerQuestion(rawText, settings.geminiApiKey, useHindi)
                     runCatching { musicRepository.logCommand(rawText, answer) }
                     return ExecutionResult(answer)
@@ -484,7 +484,7 @@ class DeviceCommandExecutor(
         candidates: List<RecognitionCandidate>,
         rawText: String,
         parsed: ParsedIntentResult,
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         useHindi: Boolean,
         onNeedSecondPassGrammar: (suspend () -> List<RecognitionCandidate>)?
     ): ExecutionResult {
@@ -493,10 +493,10 @@ class DeviceCommandExecutor(
 
         return when (pending) {
             is PendingChoice.Contacts -> {
-                if (parsed.intent is JarvisIntent.CancelPendingAction || anyNo) {
+                if (parsed.intent is ThiaIntent.CancelPendingAction || anyNo) {
                     return ExecutionResult(if (useHindi) "Theek hai, call cancel kar diya." else "Okay, call cancelled.")
                 }
-                if (parsed.intent is JarvisIntent.ConfirmSelection) {
+                if (parsed.intent is ThiaIntent.ConfirmSelection) {
                     val target = pending.entries.getOrNull(parsed.intent.index)
                     if (target != null) ExecutionResult(placePhoneCall(target))
                     else ExecutionResult("That choice wasn't valid. Call cancelled.")
@@ -505,10 +505,10 @@ class DeviceCommandExecutor(
                 }
             }
             is PendingChoice.Apps -> {
-                if (parsed.intent is JarvisIntent.CancelPendingAction || anyNo) {
+                if (parsed.intent is ThiaIntent.CancelPendingAction || anyNo) {
                     return ExecutionResult(if (useHindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
                 }
-                if (parsed.intent is JarvisIntent.ConfirmSelection) {
+                if (parsed.intent is ThiaIntent.ConfirmSelection) {
                     val target = pending.entries.getOrNull(parsed.intent.index)
                     if (target != null) {
                         val ok = appLauncher.launchPackage(target.packageName)
@@ -536,10 +536,10 @@ class DeviceCommandExecutor(
                         runCatching { musicRepository.logCommand(rawText, result.spokenResponse) }
                         result
                     }
-                    anyNo || parsed.intent is JarvisIntent.CancelPendingAction -> {
+                    anyNo || parsed.intent is ThiaIntent.CancelPendingAction -> {
                         ExecutionResult(if (useHindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
                     }
-                    parsed.confidence == IntentConfidence.HIGH && parsed.intent !is JarvisIntent.Unknown -> {
+                    parsed.confidence == IntentConfidence.HIGH && parsed.intent !is ThiaIntent.Unknown -> {
                         execute(parsed.intent, useHindi)
                     }
                     else -> {
@@ -548,7 +548,7 @@ class DeviceCommandExecutor(
                 }
             }
             is PendingChoice.RetryAfterLowConfidence -> {
-                if (anyNo || parsed.intent is JarvisIntent.CancelPendingAction) {
+                if (anyNo || parsed.intent is ThiaIntent.CancelPendingAction) {
                     return ExecutionResult(if (pending.preferHindi) "Theek hai, chhod diya." else "Okay, never mind.")
                 }
                 // Re-run full candidate + auto-correct + second-pass pipeline WITHOUT looping another retry
@@ -559,7 +559,7 @@ class DeviceCommandExecutor(
                 )
             }
             is PendingChoice.LearnClarification -> {
-                if (anyNo || parsed.intent is JarvisIntent.CancelPendingAction) {
+                if (anyNo || parsed.intent is ThiaIntent.CancelPendingAction) {
                     return ExecutionResult(if (useHindi) "Theek hai, chhod diya." else "Okay, never mind.")
                 }
 
@@ -580,9 +580,9 @@ class DeviceCommandExecutor(
                     return exec.copy(spokenResponse = combinedReply)
                 }
 
-                if (parsed.intent !is JarvisIntent.Unknown &&
-                    parsed.intent !is JarvisIntent.Greeting &&
-                    parsed.intent !is JarvisIntent.AskAi
+                if (parsed.intent !is ThiaIntent.Unknown &&
+                    parsed.intent !is ThiaIntent.Greeting &&
+                    parsed.intent !is ThiaIntent.AskAi
                 ) {
                     val exec = execute(parsed.intent, useHindi)
                     val canonical = parsed.canonicalCommand.ifBlank { rawText }
@@ -648,7 +648,7 @@ class DeviceCommandExecutor(
 
     private suspend fun routeOnlineQuestion(
         question: String,
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         preferHindi: Boolean
     ): ExecutionResult {
         if (!isDeviceOnline()) {
@@ -672,7 +672,7 @@ class DeviceCommandExecutor(
 
     private suspend fun executeAskAiNow(
         question: String,
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         preferHindi: Boolean
     ): ExecutionResult {
         val answer = OnlineKnowledgeClient.answerQuestion(
@@ -778,9 +778,9 @@ class DeviceCommandExecutor(
         }
     }
 
-    private suspend fun execute(intent: JarvisIntent, hindi: Boolean): ExecutionResult {
+    private suspend fun execute(intent: ThiaIntent, hindi: Boolean): ExecutionResult {
         return when (intent) {
-            JarvisIntent.DismissWake -> {
+            ThiaIntent.DismissWake -> {
                 pendingChoice = null
                 ExecutionResult(
                     spokenResponse = "",
@@ -788,46 +788,46 @@ class DeviceCommandExecutor(
                     recordAsFalseWake = true
                 )
             }
-            JarvisIntent.Greeting -> ExecutionResult(conversationEngine.greetingReply(hindi))
-            JarvisIntent.RepeatLastAction -> {
+            ThiaIntent.Greeting -> ExecutionResult(conversationEngine.greetingReply(hindi))
+            ThiaIntent.RepeatLastAction -> {
                 val prev = lastRepeatableIntent
                 if (prev != null) execute(prev, hindi)
                 else ExecutionResult(if (hindi) "Repeat karne ke liye koi pichla command nahi hai." else "There's no recent action to repeat.")
             }
-            JarvisIntent.TellTime -> ExecutionResult(getCurrentTimeReply(hindi))
-            JarvisIntent.TellDate -> ExecutionResult(getCurrentDateReply(hindi))
-            JarvisIntent.TellBattery -> ExecutionResult(getBatteryReply(hindi))
-            is JarvisIntent.SetFlashlight -> ExecutionResult(toggleFlashlight(intent.enabled, hindi))
-            is JarvisIntent.CallContact -> handleCallContact(intent.contactQuery, hindi)
-            is JarvisIntent.LaunchApp -> handleLaunchApp(intent.appQuery, hindi)
-            is JarvisIntent.ConfirmSelection -> ExecutionResult("Nothing is waiting for selection.")
-            JarvisIntent.CancelPendingAction -> {
+            ThiaIntent.TellTime -> ExecutionResult(getCurrentTimeReply(hindi))
+            ThiaIntent.TellDate -> ExecutionResult(getCurrentDateReply(hindi))
+            ThiaIntent.TellBattery -> ExecutionResult(getBatteryReply(hindi))
+            is ThiaIntent.SetFlashlight -> ExecutionResult(toggleFlashlight(intent.enabled, hindi))
+            is ThiaIntent.CallContact -> handleCallContact(intent.contactQuery, hindi)
+            is ThiaIntent.LaunchApp -> handleLaunchApp(intent.appQuery, hindi)
+            is ThiaIntent.ConfirmSelection -> ExecutionResult("Nothing is waiting for selection.")
+            ThiaIntent.CancelPendingAction -> {
                 pendingChoice = null
                 ExecutionResult(if (hindi) "Theek hai, cancel kar diya." else "Okay, cancelled.")
             }
-            JarvisIntent.GoHome -> ExecutionResult(navigateHome(hindi))
-            JarvisIntent.OpenRecents -> ExecutionResult(openRecents(hindi))
-            JarvisIntent.CloseCurrentApp -> ExecutionResult(closeCurrentApp(hindi))
-            JarvisIntent.LockScreen -> ExecutionResult(lockScreen(hindi))
-            JarvisIntent.WakeScreen -> ExecutionResult(wakeScreen(hindi))
-            is JarvisIntent.OpenSystemSettings -> ExecutionResult(openSystemSettings(intent.target, hindi))
-            is JarvisIntent.AdjustBrightness -> {
+            ThiaIntent.GoHome -> ExecutionResult(navigateHome(hindi))
+            ThiaIntent.OpenRecents -> ExecutionResult(openRecents(hindi))
+            ThiaIntent.CloseCurrentApp -> ExecutionResult(closeCurrentApp(hindi))
+            ThiaIntent.LockScreen -> ExecutionResult(lockScreen(hindi))
+            ThiaIntent.WakeScreen -> ExecutionResult(wakeScreen(hindi))
+            is ThiaIntent.OpenSystemSettings -> ExecutionResult(openSystemSettings(intent.target, hindi))
+            is ThiaIntent.AdjustBrightness -> {
                 lastRepeatableIntent = intent
                 ExecutionResult(adjustBrightness(intent.action, intent.targetPercent, hindi))
             }
-            is JarvisIntent.SetAlarm -> ExecutionResult(setSystemAlarm(intent.hour24, intent.minute, intent.label, hindi))
-            is JarvisIntent.SetTimer -> ExecutionResult(setSystemTimer(intent.durationSeconds, intent.label, hindi))
-            is JarvisIntent.SetDoNotDisturb -> ExecutionResult(setDoNotDisturb(intent.enabled, hindi))
-            is JarvisIntent.PlaySong -> playSongByQueryResult(intent.songQuery, hindi)
-            JarvisIntent.PlayLikedSongs -> playLikedSongsResult(hindi)
-            is JarvisIntent.PlayPlaylist -> playPlaylistByQueryResult(intent.playlistQuery, hindi)
-            JarvisIntent.PauseMusic -> {
+            is ThiaIntent.SetAlarm -> ExecutionResult(setSystemAlarm(intent.hour24, intent.minute, intent.label, hindi))
+            is ThiaIntent.SetTimer -> ExecutionResult(setSystemTimer(intent.durationSeconds, intent.label, hindi))
+            is ThiaIntent.SetDoNotDisturb -> ExecutionResult(setDoNotDisturb(intent.enabled, hindi))
+            is ThiaIntent.PlaySong -> playSongByQueryResult(intent.songQuery, hindi)
+            ThiaIntent.PlayLikedSongs -> playLikedSongsResult(hindi)
+            is ThiaIntent.PlayPlaylist -> playPlaylistByQueryResult(intent.playlistQuery, hindi)
+            ThiaIntent.PauseMusic -> {
                 runCatching { musicController.pause() }
                     .onFailure { CrashLogger.logMusicStep("PauseMusic ERROR: ${it.message}") }
                 ExecutionResult(if (hindi) "Music pause kar diya." else "Music paused.")
             }
-            JarvisIntent.ResumeMusic -> resumeOrStartMusicResult(hindi)
-            JarvisIntent.NextTrack -> {
+            ThiaIntent.ResumeMusic -> resumeOrStartMusicResult(hindi)
+            ThiaIntent.NextTrack -> {
                 lastRepeatableIntent = intent
                 try {
                     val moved = musicController.next()
@@ -843,7 +843,7 @@ class DeviceCommandExecutor(
                     ExecutionResult(musicFailedReply(hindi))
                 }
             }
-            JarvisIntent.PreviousTrack -> {
+            ThiaIntent.PreviousTrack -> {
                 lastRepeatableIntent = intent
                 try {
                     val ok = musicController.previous()
@@ -856,36 +856,36 @@ class DeviceCommandExecutor(
                     ExecutionResult(musicFailedReply(hindi))
                 }
             }
-            JarvisIntent.VolumeUp -> {
+            ThiaIntent.VolumeUp -> {
                 lastRepeatableIntent = intent
                 val pct = musicController.volumeUp()
                 ExecutionResult(conversationEngine.volumeReply(true, pct, hindi))
             }
-            JarvisIntent.VolumeDown -> {
+            ThiaIntent.VolumeDown -> {
                 lastRepeatableIntent = intent
                 val pct = musicController.volumeDown()
                 ExecutionResult(conversationEngine.volumeReply(false, pct, hindi))
             }
-            JarvisIntent.MuteVolume -> {
+            ThiaIntent.MuteVolume -> {
                 musicController.muteVolume()
                 ExecutionResult(if (hindi) "Media volume mute kar diya." else "Media volume muted.")
             }
-            JarvisIntent.LikeCurrentSong -> ExecutionResult(likeCurrentSong(true))
-            JarvisIntent.UnlikeCurrentSong -> ExecutionResult(likeCurrentSong(false))
-            JarvisIntent.OpenPowerMenu -> ExecutionResult(openPowerMenu())
-            is JarvisIntent.AskAi -> {
+            ThiaIntent.LikeCurrentSong -> ExecutionResult(likeCurrentSong(true))
+            ThiaIntent.UnlikeCurrentSong -> ExecutionResult(likeCurrentSong(false))
+            ThiaIntent.OpenPowerMenu -> ExecutionResult(openPowerMenu())
+            is ThiaIntent.AskAi -> {
                 val s = preferences.getSettingsOnce()
                 if (!s.allowOnlineAnswers) ExecutionResult(conversationEngine.onlineDisabledReply(hindi))
                 else routeOnlineQuestion(intent.question, s, hindi)
             }
-            JarvisIntent.Help -> ExecutionResult(
+            ThiaIntent.Help -> ExecutionResult(
                 if (hindi) {
                     "Aap mujhse WhatsApp ya YouTube kholne, torch on off karne, battery aur time puchne, alarm ya timer lagane, call karne, aur gaane bajane ke liye bol sakte hain."
                 } else {
                     "You can ask me to open apps like WhatsApp or YouTube, check time, date or battery, toggle flashlight, adjust volume or brightness, set alarms or timers, call contacts, run custom routines, or play local music."
                 }
             )
-            is JarvisIntent.Unknown -> ExecutionResult(conversationEngine.unknownReply(intent.rawText, hindi))
+            is ThiaIntent.Unknown -> ExecutionResult(conversationEngine.unknownReply(intent.rawText, hindi))
         }
     }
 
@@ -968,7 +968,7 @@ class DeviceCommandExecutor(
     // ==================== NAVIGATION & SYSTEM SETTINGS ====================
 
     private fun navigateHome(hindi: Boolean): String {
-        if (JarvisAccessibilityService.performHome()) {
+        if (ThiaAccessibilityService.performHome()) {
             return if (hindi) "Home screen par ja rahi hoon." else "Going to the home screen."
         }
         return try {
@@ -985,7 +985,7 @@ class DeviceCommandExecutor(
     }
 
     private fun openRecents(hindi: Boolean): String {
-        return if (JarvisAccessibilityService.openRecents()) {
+        return if (ThiaAccessibilityService.openRecents()) {
             if (hindi) "Recent apps khol rahi hoon." else "Opening recent apps."
         } else {
             "Opening recent apps requires the optional Thia Accessibility Helper in Settings."
@@ -993,7 +993,7 @@ class DeviceCommandExecutor(
     }
 
     private fun closeCurrentApp(hindi: Boolean): String {
-        return if (JarvisAccessibilityService.performHome()) {
+        return if (ThiaAccessibilityService.performHome()) {
             if (hindi) "App se bahar aa kar home screen par ja rahi hoon." else "Returning to the home screen."
         } else {
             navigateHome(hindi)
@@ -1302,7 +1302,7 @@ class DeviceCommandExecutor(
     // ==================== SCREEN LOCK & WAKE ====================
 
     private fun lockScreen(hindi: Boolean): String {
-        if (!JarvisDeviceAdminReceiver.isAdminActive(context)) {
+        if (!ThiaDeviceAdminReceiver.isAdminActive(context)) {
             return "Screen lock requires Device Admin permission. Please enable it in Thia setup."
         }
         return try {
@@ -1535,7 +1535,7 @@ class DeviceCommandExecutor(
     }
 
     private fun openPowerMenu(): String {
-        return if (JarvisAccessibilityService.openPowerMenu()) {
+        return if (ThiaAccessibilityService.openPowerMenu()) {
             "Opening the power menu."
         } else {
             "Power menu requires the optional Thia Accessibility Helper. Enable it in Settings."

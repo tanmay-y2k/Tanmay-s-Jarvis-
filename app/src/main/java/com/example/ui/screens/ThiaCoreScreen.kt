@@ -65,14 +65,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.db.CommandLogEntity
 import com.example.music.PlaybackUiState
 import com.example.ui.components.AudioWaveformBar
-import com.example.ui.components.JarvisOrbCanvas
+import com.example.ui.components.ThiaOrbCanvas
 import com.example.ui.theme.AlertAmber
 import com.example.ui.theme.ArcCyan
 import com.example.ui.theme.DeepSpace
@@ -92,7 +94,7 @@ import com.example.voice.LiveAudioTelemetry
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Smooth, jank-free THIA futuristic HUD screen.
+ * Smooth, jank-free THIA (Tanmay's Hands-free Intelligent Assistant) futuristic HUD screen.
  *
  * Recomposition isolation:
  * - High-frequency live audio amplitude & partial transcript updates are collected ONLY inside
@@ -100,7 +102,7 @@ import kotlinx.coroutines.flow.StateFlow
  *   telemetry strip, buttons, mini-player, chips, input field, or command history.
  */
 @Composable
-fun JarvisCoreScreen(
+fun ThiaCoreScreen(
     assistantState: AssistantRuntimeState,
     liveAudioFlow: StateFlow<LiveAudioTelemetry>,
     batterySaverMode: Boolean,
@@ -162,9 +164,16 @@ fun JarvisCoreScreen(
                     color = TextPrimary
                 )
                 Text(
-                    text = assistantState.activeWakeEngineLabel.uppercase(),
+                    text = stringResource(R.string.app_full_name),
                     style = MaterialTheme.typography.labelSmall,
                     color = ArcCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = assistantState.activeWakeEngineLabel.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -343,7 +352,7 @@ fun JarvisCoreScreen(
                     text = assistantState.lastAssistantReply,
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary,
-                    modifier = Modifier.testTag("jarvis_response_text")
+                    modifier = Modifier.testTag("thia_response_text")
                 )
             }
         }
@@ -624,7 +633,7 @@ private fun OrbAndWaveformSection(
 ) {
     val liveAudio by liveAudioFlow.collectAsStateWithLifecycle()
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        JarvisOrbCanvas(
+        ThiaOrbCanvas(
             mode = mode,
             amplitude = liveAudio.audioAmplitude,
             batterySaverMode = batterySaverMode,

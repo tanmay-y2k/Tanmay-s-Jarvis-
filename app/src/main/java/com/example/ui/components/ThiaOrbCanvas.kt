@@ -123,7 +123,7 @@ private fun rememberIsUiActiveAndScreenOn(): Boolean {
 }
 
 /**
- * Ultra-smooth, single-canvas Iron Man-inspired circular listening indicator for THIA.
+ * Ultra-smooth, single-canvas circular listening indicator for THIA (Tanmay's Hands-free Intelligent Assistant).
  *
  * Jank-free & low-end (Snapdragon 435) optimizations:
  * - Uses [drawWithCache] to pre-allocate [Brush], [Stroke], bounding boxes, and unit-circle
@@ -134,7 +134,7 @@ private fun rememberIsUiActiveAndScreenOn(): Boolean {
  * - Suspends all animations automatically when backgrounded OR when the screen is off.
  */
 @Composable
-fun JarvisOrbCanvas(
+fun ThiaOrbCanvas(
     mode: AssistantMode,
     amplitude: Float,
     onClick: () -> Unit,
@@ -252,7 +252,7 @@ fun JarvisOrbCanvas(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .testTag("jarvis_orb_button")
+            .testTag("thia_orb_button")
             .semantics {
                 contentDescription = if (isActive) {
                     "Thia core orb, phase ${mode.corePhase}. Tap to speak a command."

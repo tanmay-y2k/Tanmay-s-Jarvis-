@@ -379,7 +379,7 @@ object SpeechAutoCorrector {
         parsed: ParsedIntentResult,
         vocabulary: CorrectionVocabulary = DEFAULT_VOCABULARY
     ): Boolean {
-        if (parsed.confidence != IntentConfidence.HIGH || parsed.intent is JarvisIntent.Unknown) {
+        if (parsed.confidence != IntentConfidence.HIGH || parsed.intent is ThiaIntent.Unknown) {
             return false
         }
         return allTokensKnown(rawText, vocabulary)
@@ -419,7 +419,7 @@ object SpeechAutoCorrector {
             return CandidateSelectionResult(
                 rawTranscript = "",
                 correctedTranscript = "",
-                parsed = ParsedIntentResult(JarvisIntent.Unknown(""), IntentConfidence.LOW),
+                parsed = ParsedIntentResult(ThiaIntent.Unknown(""), IntentConfidence.LOW),
                 combinedScore = 0.0,
                 recognitionConfidence = 0f,
                 wasAutoCorrected = false
@@ -506,7 +506,7 @@ object SpeechAutoCorrector {
         vocabulary: CorrectionVocabulary,
         corrected: Boolean
     ): Double {
-        if (parsed.intent is JarvisIntent.Unknown) {
+        if (parsed.intent is ThiaIntent.Unknown) {
             return asrConfidence * 0.15
         }
         val parserWeight = when (parsed.confidence) {
@@ -518,9 +518,9 @@ object SpeechAutoCorrector {
         // Prefer candidates whose words are all valid known words (e.g. "flashlight off" over "flosh lite off")
         val lexicalBonus = if (tokensClean) 0.12 else 0.0
         // Penalize wildcard intents (LaunchApp/CallContact/PlaySong) when their target contains unknown typos
-        val isWildcard = parsed.intent is JarvisIntent.LaunchApp ||
-            parsed.intent is JarvisIntent.CallContact ||
-            parsed.intent is JarvisIntent.PlaySong
+        val isWildcard = parsed.intent is ThiaIntent.LaunchApp ||
+            parsed.intent is ThiaIntent.CallContact ||
+            parsed.intent is ThiaIntent.PlaySong
         val wildcardUnknownPenalty = if (isWildcard && !tokensClean) 0.18 else 0.0
         // Prefer exact unmodified N-best ASR candidates over rewritten text when both match cleanly
         val correctionPenalty = if (corrected) 0.06 else 0.0

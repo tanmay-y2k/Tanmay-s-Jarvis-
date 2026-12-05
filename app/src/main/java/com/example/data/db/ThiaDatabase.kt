@@ -8,7 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
- * Local offline SQLite database backed by AndroidX Room.
+ * Local offline SQLite database backed by AndroidX Room for Thia.
  * Stores user playlists, liked songs, recent voice command logs, custom voice routines,
  * and learned phrase aliases.
  */
@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     version = 3,
     exportSchema = false
 )
-abstract class JarvisDatabase : RoomDatabase() {
+abstract class ThiaDatabase : RoomDatabase() {
 
     abstract fun musicDao(): MusicDao
     abstract fun customCommandDao(): CustomCommandDao
@@ -32,7 +32,7 @@ abstract class JarvisDatabase : RoomDatabase() {
 
     companion object {
         @Volatile
-        private var INSTANCE: JarvisDatabase? = null
+        private var INSTANCE: ThiaDatabase? = null
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -53,12 +53,12 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
-        fun getInstance(context: Context): JarvisDatabase {
+        fun getInstance(context: Context): ThiaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
-                    JarvisDatabase::class.java,
-                    "jarvis_offline.db"
+                    ThiaDatabase::class.java,
+                    "thia_offline.db"
                 )
                     .addMigrations(MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)

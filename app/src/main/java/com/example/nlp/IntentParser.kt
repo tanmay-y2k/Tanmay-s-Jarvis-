@@ -12,14 +12,14 @@ import kotlin.math.max
  *    plus filler stripping and fuzzy token tolerance (producing HIGH or MEDIUM confidence).
  * 4. High-threshold phrase fuzzy fallback for minor speech-to-text typos.
  *
- * Returns [IntentConfidence.LOW] with [JarvisIntent.Unknown] ONLY when no offline intent matches,
+ * Returns [IntentConfidence.LOW] with [ThiaIntent.Unknown] ONLY when no offline intent matches,
  * allowing callers to check question heuristics (`AskAi`), learned phrases, or Gemini JSON fallback.
  */
 object IntentParser {
 
-    // Strip optional leading wake phrases ("Thia", "Hey Thia", "Ok Thia", plus legacy "Jarvis")
+    // Strip optional leading wake phrases ("Thia", "Hey Thia", "Ok Thia")
     private val wakePrefixRegex = Regex(
-        "^(hey\\s+thia|ok\\s+thia|okay\\s+thia|hi\\s+thia|hello\\s+thia|thia|thea|tia|hey\\s+jarvis|jarvis)[,\\s]*"
+        "^(hey\\s+thia|ok\\s+thia|okay\\s+thia|hi\\s+thia|hello\\s+thia|thia|thea|tia)[,\\s]*"
     )
 
     // 0. Accidental wake-up dismiss ("nothing", "kuch nahi", "never mind", "chhodo", "rehnedo")
@@ -151,10 +151,10 @@ object IntentParser {
     )
 
     /**
-     * Backward-compatible parse method returning the best matched [JarvisIntent].
-     * High & direct matches execute directly; LOW confidence maps to [JarvisIntent.Unknown].
+     * Backward-compatible parse method returning the best matched [ThiaIntent].
+     * High & direct matches execute directly; LOW confidence maps to [ThiaIntent.Unknown].
      */
-    fun parse(rawInput: String, expectingConfirmation: Boolean = false): JarvisIntent {
+    fun parse(rawInput: String, expectingConfirmation: Boolean = false): ThiaIntent {
         return parseWithConfidence(rawInput, expectingConfirmation).intent
     }
 
@@ -171,7 +171,7 @@ object IntentParser {
         val normalized = IndianTextNormalizer.normalize(rawInput)
         val cleaned = normalized.replace(wakePrefixRegex, "").trim()
         if (cleaned.isEmpty()) {
-            return ParsedIntentResult(JarvisIntent.DismissWake, IntentConfidence.HIGH)
+            return ParsedIntentResult(ThiaIntent.DismissWake, IntentConfidence.HIGH)
         }
 
         // 0. Pending confirmation follow-ups ("one", "two", "yes", "haan", "cancel")
@@ -180,18 +180,18 @@ object IntentParser {
                 return ParsedIntentResult(it, IntentConfidence.HIGH)
             }
             if (cancelRegex.matches(cleaned)) {
-                return ParsedIntentResult(JarvisIntent.CancelPendingAction, IntentConfidence.HIGH)
+                return ParsedIntentResult(ThiaIntent.CancelPendingAction, IntentConfidence.HIGH)
             }
         }
 
         // 1. Accidental wake-up dismissal ("nothing", "kuch nahi", "never mind")
         if (dismissRegex.matches(cleaned)) {
-            return ParsedIntentResult(JarvisIntent.DismissWake, IntentConfidence.HIGH)
+            return ParsedIntentResult(ThiaIntent.DismissWake, IntentConfidence.HIGH)
         }
 
         // 2. Context-aware repeat follow-up ("a bit more", "thoda aur")
         if (repeatFollowUpRegex.matches(cleaned)) {
-            return ParsedIntentResult(JarvisIntent.RepeatLastAction, IntentConfidence.HIGH)
+            return ParsedIntentResult(ThiaIntent.RepeatLastAction, IntentConfidence.HIGH)
         }
 
         // 3. Fast exact / regex matching (HIGH confidence, instant execution)
@@ -221,11 +221,11 @@ object IntentParser {
             )
         }
 
-        return ParsedIntentResult(JarvisIntent.Unknown(rawInput), IntentConfidence.LOW)
+        return ParsedIntentResult(ThiaIntent.Unknown(rawInput), IntentConfidence.LOW)
     }
 
     /**
-     * Checks whether [rawInput] looks like an informational question suitable for [JarvisIntent.AskAi]
+     * Checks whether [rawInput] looks like an informational question suitable for [ThiaIntent.AskAi]
      * (only evaluated AFTER all offline commands fail to match!).
      */
     fun looksLikeQuestion(rawInput: String): Boolean {
@@ -271,38 +271,38 @@ object IntentParser {
         return tokens.any { it in noWords }
     }
 
-    private fun matchExactRegex(cleaned: String, rawInput: String): JarvisIntent? {
-        if (flashlightOnRegex.matches(cleaned)) return JarvisIntent.SetFlashlight(true)
-        if (flashlightOffRegex.matches(cleaned)) return JarvisIntent.SetFlashlight(false)
+    private fun matchExactRegex(cleaned: String, rawInput: String): ThiaIntent? {
+        if (flashlightOnRegex.matches(cleaned)) return ThiaIntent.SetFlashlight(true)
+        if (flashlightOffRegex.matches(cleaned)) return ThiaIntent.SetFlashlight(false)
 
-        if (timeRegex.matches(cleaned)) return JarvisIntent.TellTime
-        if (dateRegex.matches(cleaned)) return JarvisIntent.TellDate
-        if (batteryRegex.matches(cleaned)) return JarvisIntent.TellBattery
+        if (timeRegex.matches(cleaned)) return ThiaIntent.TellTime
+        if (dateRegex.matches(cleaned)) return ThiaIntent.TellDate
+        if (batteryRegex.matches(cleaned)) return ThiaIntent.TellBattery
 
-        if (powerMenuRegex.matches(cleaned)) return JarvisIntent.OpenPowerMenu
-        if (goHomeRegex.matches(cleaned)) return JarvisIntent.GoHome
-        if (recentsRegex.matches(cleaned)) return JarvisIntent.OpenRecents
-        if (closeAppRegex.matches(cleaned)) return JarvisIntent.CloseCurrentApp
-        if (lockScreenRegex.matches(cleaned)) return JarvisIntent.LockScreen
-        if (wakeScreenRegex.matches(cleaned)) return JarvisIntent.WakeScreen
+        if (powerMenuRegex.matches(cleaned)) return ThiaIntent.OpenPowerMenu
+        if (goHomeRegex.matches(cleaned)) return ThiaIntent.GoHome
+        if (recentsRegex.matches(cleaned)) return ThiaIntent.OpenRecents
+        if (closeAppRegex.matches(cleaned)) return ThiaIntent.CloseCurrentApp
+        if (lockScreenRegex.matches(cleaned)) return ThiaIntent.LockScreen
+        if (wakeScreenRegex.matches(cleaned)) return ThiaIntent.WakeScreen
 
         brightnessPercentRegex.matchEntire(cleaned)?.let { m ->
             val pct = m.groupValues[1].toIntOrNull()?.coerceIn(5, 100)
-            if (pct != null) return JarvisIntent.AdjustBrightness(BrightnessAction.SET, pct)
+            if (pct != null) return ThiaIntent.AdjustBrightness(BrightnessAction.SET, pct)
         }
-        if (brightnessUpRegex.matches(cleaned)) return JarvisIntent.AdjustBrightness(BrightnessAction.UP)
-        if (brightnessDownRegex.matches(cleaned)) return JarvisIntent.AdjustBrightness(BrightnessAction.DOWN)
+        if (brightnessUpRegex.matches(cleaned)) return ThiaIntent.AdjustBrightness(BrightnessAction.UP)
+        if (brightnessDownRegex.matches(cleaned)) return ThiaIntent.AdjustBrightness(BrightnessAction.DOWN)
 
-        if (dndOnRegex.matches(cleaned)) return JarvisIntent.SetDoNotDisturb(true)
-        if (dndOffRegex.matches(cleaned)) return JarvisIntent.SetDoNotDisturb(false)
+        if (dndOnRegex.matches(cleaned)) return ThiaIntent.SetDoNotDisturb(true)
+        if (dndOffRegex.matches(cleaned)) return ThiaIntent.SetDoNotDisturb(false)
 
-        if (wifiSettingsRegex.matches(cleaned)) return JarvisIntent.OpenSystemSettings(SettingsTarget.WIFI)
-        if (bluetoothSettingsRegex.matches(cleaned)) return JarvisIntent.OpenSystemSettings(SettingsTarget.BLUETOOTH)
-        if (locationSettingsRegex.matches(cleaned)) return JarvisIntent.OpenSystemSettings(SettingsTarget.LOCATION)
-        if (displaySettingsRegex.matches(cleaned)) return JarvisIntent.OpenSystemSettings(SettingsTarget.DISPLAY)
-        if (appSettingsRegex.matches(cleaned)) return JarvisIntent.OpenSystemSettings(SettingsTarget.APPS)
-        if (notificationSettingsRegex.matches(cleaned)) return JarvisIntent.OpenSystemSettings(SettingsTarget.NOTIFICATIONS)
-        if (mainSettingsRegex.matches(cleaned)) return JarvisIntent.OpenSystemSettings(SettingsTarget.MAIN)
+        if (wifiSettingsRegex.matches(cleaned)) return ThiaIntent.OpenSystemSettings(SettingsTarget.WIFI)
+        if (bluetoothSettingsRegex.matches(cleaned)) return ThiaIntent.OpenSystemSettings(SettingsTarget.BLUETOOTH)
+        if (locationSettingsRegex.matches(cleaned)) return ThiaIntent.OpenSystemSettings(SettingsTarget.LOCATION)
+        if (displaySettingsRegex.matches(cleaned)) return ThiaIntent.OpenSystemSettings(SettingsTarget.DISPLAY)
+        if (appSettingsRegex.matches(cleaned)) return ThiaIntent.OpenSystemSettings(SettingsTarget.APPS)
+        if (notificationSettingsRegex.matches(cleaned)) return ThiaIntent.OpenSystemSettings(SettingsTarget.NOTIFICATIONS)
+        if (mainSettingsRegex.matches(cleaned)) return ThiaIntent.OpenSystemSettings(SettingsTarget.MAIN)
 
         parseTimerIntent(cleaned)?.let { return it }
         parseAlarmIntent(cleaned)?.let { return it }
@@ -310,32 +310,32 @@ object IntentParser {
         callPrefixRegex.matchEntire(cleaned)?.let { match ->
             val target = cleanExtractedEntity(match.groupValues[1])
             if (target.isNotEmpty() && target !in setOf("off", "off karo", "band", "lock", "settings")) {
-                return JarvisIntent.CallContact(target)
+                return ThiaIntent.CallContact(target)
             }
         }
         callHinglishRegex.matchEntire(cleaned)?.let { match ->
             val target = cleanExtractedEntity(match.groupValues[1])
             if (target.isNotEmpty() && !target.contains("alarm") && !target.contains("timer")) {
-                return JarvisIntent.CallContact(target)
+                return ThiaIntent.CallContact(target)
             }
         }
 
-        if (unlikeSongRegex.matches(cleaned)) return JarvisIntent.UnlikeCurrentSong
-        if (likeSongRegex.matches(cleaned)) return JarvisIntent.LikeCurrentSong
-        if (playLikedRegex.matches(cleaned)) return JarvisIntent.PlayLikedSongs
+        if (unlikeSongRegex.matches(cleaned)) return ThiaIntent.UnlikeCurrentSong
+        if (likeSongRegex.matches(cleaned)) return ThiaIntent.LikeCurrentSong
+        if (playLikedRegex.matches(cleaned)) return ThiaIntent.PlayLikedSongs
 
         playPlaylistRegex.matchEntire(cleaned)?.let { match ->
             val playlistName = match.groupValues[1].trim()
-            if (playlistName.isNotEmpty()) return JarvisIntent.PlayPlaylist(playlistName)
+            if (playlistName.isNotEmpty()) return ThiaIntent.PlayPlaylist(playlistName)
         }
 
-        if (pauseMusicRegex.matches(cleaned)) return JarvisIntent.PauseMusic
-        if (resumeMusicRegex.matches(cleaned)) return JarvisIntent.ResumeMusic
-        if (nextTrackRegex.matches(cleaned)) return JarvisIntent.NextTrack
-        if (prevTrackRegex.matches(cleaned)) return JarvisIntent.PreviousTrack
-        if (volumeUpRegex.matches(cleaned)) return JarvisIntent.VolumeUp
-        if (volumeDownRegex.matches(cleaned)) return JarvisIntent.VolumeDown
-        if (muteRegex.matches(cleaned)) return JarvisIntent.MuteVolume
+        if (pauseMusicRegex.matches(cleaned)) return ThiaIntent.PauseMusic
+        if (resumeMusicRegex.matches(cleaned)) return ThiaIntent.ResumeMusic
+        if (nextTrackRegex.matches(cleaned)) return ThiaIntent.NextTrack
+        if (prevTrackRegex.matches(cleaned)) return ThiaIntent.PreviousTrack
+        if (volumeUpRegex.matches(cleaned)) return ThiaIntent.VolumeUp
+        if (volumeDownRegex.matches(cleaned)) return ThiaIntent.VolumeDown
+        if (muteRegex.matches(cleaned)) return ThiaIntent.MuteVolume
 
         playSongRegex.matchEntire(cleaned)?.let { match ->
             val songQuery = match.groupValues[1]
@@ -343,20 +343,20 @@ object IntentParser {
                 .removePrefix("the song ")
                 .removePrefix("track ")
                 .trim()
-            if (songQuery.isNotEmpty()) return JarvisIntent.PlaySong(songQuery)
+            if (songQuery.isNotEmpty()) return ThiaIntent.PlaySong(songQuery)
         }
 
         launchPrefixRegex.matchEntire(cleaned)?.let { match ->
             val appQuery = cleanExtractedEntity(match.groupValues[1])
-            if (appQuery.isNotEmpty()) return JarvisIntent.LaunchApp(appQuery)
+            if (appQuery.isNotEmpty()) return ThiaIntent.LaunchApp(appQuery)
         }
         launchSuffixRegex.matchEntire(cleaned)?.let { match ->
             val appQuery = cleanExtractedEntity(match.groupValues[1])
-            if (appQuery.isNotEmpty()) return JarvisIntent.LaunchApp(appQuery)
+            if (appQuery.isNotEmpty()) return ThiaIntent.LaunchApp(appQuery)
         }
 
-        if (greetingRegex.matches(cleaned)) return JarvisIntent.Greeting
-        if (helpRegex.matches(cleaned)) return JarvisIntent.Help
+        if (greetingRegex.matches(cleaned)) return ThiaIntent.Greeting
+        if (helpRegex.matches(cleaned)) return ThiaIntent.Help
 
         return null
     }
@@ -388,62 +388,62 @@ object IntentParser {
         val nextScore = tokenMatchScore(coreTokens, synNextAction)
         val prevScore = tokenMatchScore(coreTokens, synPrevAction)
 
-        data class CandidateScore(val intent: JarvisIntent, val score: Double)
+        data class CandidateScore(val intent: ThiaIntent, val score: Double)
         val scored = mutableListOf<CandidateScore>()
 
         // Flashlight ON / OFF (any word order: "batti jala do", "light zara on please")
         if (flashScore >= 0.72) {
             if (offScore >= 0.72) {
-                scored += CandidateScore(JarvisIntent.SetFlashlight(false), (flashScore + offScore) / 2.0)
+                scored += CandidateScore(ThiaIntent.SetFlashlight(false), (flashScore + offScore) / 2.0)
             } else if (onScore >= 0.72) {
-                scored += CandidateScore(JarvisIntent.SetFlashlight(true), (flashScore + onScore) / 2.0)
+                scored += CandidateScore(ThiaIntent.SetFlashlight(true), (flashScore + onScore) / 2.0)
             } else if (coreTokens.size <= 2) {
                 // Mentioned "torch" / "batti" alone or with fuzzy noise -> medium confirmation
-                scored += CandidateScore(JarvisIntent.SetFlashlight(true), flashScore * 0.68)
+                scored += CandidateScore(ThiaIntent.SetFlashlight(true), flashScore * 0.68)
             }
         }
 
         // Lock Screen / Wake Screen ("phone band karo", "display band", "taala lagao screen ko")
         if (screenScore >= 0.72 && lockScore >= 0.72) {
             val score = if (coreTokens.contains("phone") && coreTokens.contains("band")) 0.90 else (screenScore + lockScore) / 2.0
-            scored += CandidateScore(JarvisIntent.LockScreen, score)
+            scored += CandidateScore(ThiaIntent.LockScreen, score)
         } else if (screenScore >= 0.75 && onScore >= 0.75) {
-            scored += CandidateScore(JarvisIntent.WakeScreen, (screenScore + onScore) / 2.0)
+            scored += CandidateScore(ThiaIntent.WakeScreen, (screenScore + onScore) / 2.0)
         }
 
         // Volume Up / Down ("awaaz badhao", "sound increase", "thoda tez", "awaaz kam")
         if (volumeScore >= 0.72 && upScore >= 0.72) {
-            scored += CandidateScore(JarvisIntent.VolumeUp, (volumeScore + upScore) / 2.0)
+            scored += CandidateScore(ThiaIntent.VolumeUp, (volumeScore + upScore) / 2.0)
         } else if (volumeScore >= 0.72 && downScore >= 0.72) {
-            scored += CandidateScore(JarvisIntent.VolumeDown, (volumeScore + downScore) / 2.0)
+            scored += CandidateScore(ThiaIntent.VolumeDown, (volumeScore + downScore) / 2.0)
         } else if (coreTokens.size <= 2 && upScore >= 0.85 && (coreTokens.contains("louder") || coreTokens.contains("tez"))) {
-            scored += CandidateScore(JarvisIntent.VolumeUp, 0.86)
+            scored += CandidateScore(ThiaIntent.VolumeUp, 0.86)
         } else if (coreTokens.size <= 2 && downScore >= 0.85 && (coreTokens.contains("quieter") || coreTokens.contains("softer"))) {
-            scored += CandidateScore(JarvisIntent.VolumeDown, 0.86)
+            scored += CandidateScore(ThiaIntent.VolumeDown, 0.86)
         }
 
         // Music Controls in any order ("gaana lagao", "song chalao", "music baja", "roko gaana", "agla gaana")
         if (musicScore >= 0.74 && pauseScore >= 0.74) {
-            scored += CandidateScore(JarvisIntent.PauseMusic, (musicScore + pauseScore) / 2.0)
+            scored += CandidateScore(ThiaIntent.PauseMusic, (musicScore + pauseScore) / 2.0)
         } else if (musicScore >= 0.74 && nextScore >= 0.74) {
-            scored += CandidateScore(JarvisIntent.NextTrack, (musicScore + nextScore) / 2.0)
+            scored += CandidateScore(ThiaIntent.NextTrack, (musicScore + nextScore) / 2.0)
         } else if (musicScore >= 0.74 && prevScore >= 0.74) {
-            scored += CandidateScore(JarvisIntent.PreviousTrack, (musicScore + prevScore) / 2.0)
+            scored += CandidateScore(ThiaIntent.PreviousTrack, (musicScore + prevScore) / 2.0)
         } else if (musicScore >= 0.74 && playScore >= 0.74) {
             val extraWords = coreTokens.filter {
                 tokenSimilarity(it, synMusicObj) < 0.72 && tokenSimilarity(it, synPlayAction) < 0.72
             }
             if (extraWords.isEmpty()) {
-                scored += CandidateScore(JarvisIntent.ResumeMusic, (musicScore + playScore) / 2.0)
+                scored += CandidateScore(ThiaIntent.ResumeMusic, (musicScore + playScore) / 2.0)
             } else {
                 val query = extraWords.joinToString(" ")
-                scored += CandidateScore(JarvisIntent.PlaySong(query), 0.84)
+                scored += CandidateScore(ThiaIntent.PlaySong(query), 0.84)
             }
         } else if (playScore >= 0.85 && coreTokens.size >= 2) {
             // e.g. "sunao believer", "bajao kesariya", "chalao arijit singh"
             val songWords = coreTokens.filter { tokenSimilarity(it, synPlayAction) < 0.75 }
             if (songWords.isNotEmpty() && !coreTokens.any { it in synCallAction || it in synOpenAction }) {
-                scored += CandidateScore(JarvisIntent.PlaySong(songWords.joinToString(" ")), 0.80)
+                scored += CandidateScore(ThiaIntent.PlaySong(songWords.joinToString(" ")), 0.80)
             }
         }
 
@@ -452,7 +452,7 @@ object IntentParser {
             val nonCallWords = coreTokens.filter { tokenSimilarity(it, synCallAction) < 0.74 }
             if (nonCallWords.isNotEmpty() && !coreTokens.any { it in synMusicObj || it in synFlashlightObj }) {
                 val contactQuery = nonCallWords.joinToString(" ")
-                scored += CandidateScore(JarvisIntent.CallContact(contactQuery), 0.82)
+                scored += CandidateScore(ThiaIntent.CallContact(contactQuery), 0.82)
             }
         }
 
@@ -465,7 +465,7 @@ object IntentParser {
             }
             if (appWords.isNotEmpty()) {
                 val appQuery = appWords.joinToString(" ")
-                scored += CandidateScore(JarvisIntent.LaunchApp(appQuery), 0.82)
+                scored += CandidateScore(ThiaIntent.LaunchApp(appQuery), 0.82)
             }
         }
 
@@ -516,7 +516,7 @@ object IntentParser {
         return best
     }
 
-    private fun parseTimerIntent(cleaned: String): JarvisIntent.SetTimer? {
+    private fun parseTimerIntent(cleaned: String): ThiaIntent.SetTimer? {
         if (!cleaned.contains("timer")) return null
         val match = timerRegex.matchEntire(cleaned) ?: return null
         val amount = (match.groupValues[1].ifEmpty { match.groupValues[3] }).toIntOrNull() ?: return null
@@ -526,10 +526,10 @@ object IntentParser {
             unit.startsWith("sec") -> amount
             else -> amount * 60
         }.coerceAtLeast(1)
-        return JarvisIntent.SetTimer(durationSeconds = seconds)
+        return ThiaIntent.SetTimer(durationSeconds = seconds)
     }
 
-    private fun parseAlarmIntent(cleaned: String): JarvisIntent.SetAlarm? {
+    private fun parseAlarmIntent(cleaned: String): ThiaIntent.SetAlarm? {
         if (!cleaned.contains("alarm")) return null
         val match = alarmRegex.matchEntire(cleaned) ?: return null
         val rawHour = (match.groupValues[1].ifEmpty { match.groupValues[6] }).toIntOrNull() ?: return null
@@ -543,44 +543,44 @@ object IntentParser {
             meridiem == "am" && rawHour == 12 -> 0
             else -> rawHour.coerceIn(0, 23)
         }
-        return JarvisIntent.SetAlarm(hour24 = hour24, minute = rawMin.coerceIn(0, 59))
+        return ThiaIntent.SetAlarm(hour24 = hour24, minute = rawMin.coerceIn(0, 59))
     }
 
-    private fun parseConfirmationChoice(text: String): JarvisIntent? {
+    private fun parseConfirmationChoice(text: String): ThiaIntent? {
         return when {
             text.contains("first") || text == "1" || text == "ek" || text.contains("number 1") || text == "yes" || text == "haan" ->
-                JarvisIntent.ConfirmSelection(0)
+                ThiaIntent.ConfirmSelection(0)
             text.contains("second") || text == "2" || text == "do" || text.contains("number 2") ->
-                JarvisIntent.ConfirmSelection(1)
+                ThiaIntent.ConfirmSelection(1)
             text.contains("third") || text == "3" || text == "teen" || text.contains("number 3") ->
-                JarvisIntent.ConfirmSelection(2)
+                ThiaIntent.ConfirmSelection(2)
             else -> null
         }
     }
 
-    private fun fuzzyCommandFallback(cleaned: String): JarvisIntent? {
-        val phrases: List<Pair<String, JarvisIntent>> = listOf(
-            "nothing" to JarvisIntent.DismissWake,
-            "turn on flashlight" to JarvisIntent.SetFlashlight(true),
-            "turn off flashlight" to JarvisIntent.SetFlashlight(false),
-            "torch on" to JarvisIntent.SetFlashlight(true),
-            "torch off" to JarvisIntent.SetFlashlight(false),
-            "what time is it" to JarvisIntent.TellTime,
-            "what is the date" to JarvisIntent.TellDate,
-            "battery level" to JarvisIntent.TellBattery,
-            "lock screen" to JarvisIntent.LockScreen,
-            "wake up screen" to JarvisIntent.WakeScreen,
-            "open power menu" to JarvisIntent.OpenPowerMenu,
-            "go to home screen" to JarvisIntent.GoHome,
-            "open recent apps" to JarvisIntent.OpenRecents,
-            "play my liked songs" to JarvisIntent.PlayLikedSongs,
-            "like this song" to JarvisIntent.LikeCurrentSong,
-            "pause music" to JarvisIntent.PauseMusic,
-            "resume music" to JarvisIntent.ResumeMusic,
-            "next song" to JarvisIntent.NextTrack,
-            "previous song" to JarvisIntent.PreviousTrack,
-            "volume up" to JarvisIntent.VolumeUp,
-            "volume down" to JarvisIntent.VolumeDown
+    private fun fuzzyCommandFallback(cleaned: String): ThiaIntent? {
+        val phrases: List<Pair<String, ThiaIntent>> = listOf(
+            "nothing" to ThiaIntent.DismissWake,
+            "turn on flashlight" to ThiaIntent.SetFlashlight(true),
+            "turn off flashlight" to ThiaIntent.SetFlashlight(false),
+            "torch on" to ThiaIntent.SetFlashlight(true),
+            "torch off" to ThiaIntent.SetFlashlight(false),
+            "what time is it" to ThiaIntent.TellTime,
+            "what is the date" to ThiaIntent.TellDate,
+            "battery level" to ThiaIntent.TellBattery,
+            "lock screen" to ThiaIntent.LockScreen,
+            "wake up screen" to ThiaIntent.WakeScreen,
+            "open power menu" to ThiaIntent.OpenPowerMenu,
+            "go to home screen" to ThiaIntent.GoHome,
+            "open recent apps" to ThiaIntent.OpenRecents,
+            "play my liked songs" to ThiaIntent.PlayLikedSongs,
+            "like this song" to ThiaIntent.LikeCurrentSong,
+            "pause music" to ThiaIntent.PauseMusic,
+            "resume music" to ThiaIntent.ResumeMusic,
+            "next song" to ThiaIntent.NextTrack,
+            "previous song" to ThiaIntent.PreviousTrack,
+            "volume up" to ThiaIntent.VolumeUp,
+            "volume down" to ThiaIntent.VolumeDown
         )
 
         val best = FuzzyMatcher.findMatches(
@@ -593,68 +593,68 @@ object IntentParser {
         return best?.item?.second
     }
 
-    fun describeAction(intent: JarvisIntent, hindi: Boolean): String {
+    fun describeAction(intent: ThiaIntent, hindi: Boolean): String {
         return when (intent) {
-            is JarvisIntent.SetFlashlight -> if (intent.enabled) {
+            is ThiaIntent.SetFlashlight -> if (intent.enabled) {
                 if (hindi) "flashlight on" else "turn on the flashlight"
             } else {
                 if (hindi) "flashlight off" else "turn off the flashlight"
             }
-            JarvisIntent.LockScreen -> if (hindi) "screen lock" else "lock the screen"
-            JarvisIntent.WakeScreen -> if (hindi) "screen on" else "wake the screen"
-            JarvisIntent.VolumeUp -> if (hindi) "volume badhana" else "turn the volume up"
-            JarvisIntent.VolumeDown -> if (hindi) "volume kam karna" else "turn the volume down"
-            JarvisIntent.MuteVolume -> if (hindi) "volume mute" else "mute volume"
-            JarvisIntent.PauseMusic -> if (hindi) "music pause" else "pause the music"
-            JarvisIntent.ResumeMusic -> if (hindi) "music chalana" else "play music"
-            JarvisIntent.NextTrack -> if (hindi) "agla gaana" else "skip to the next song"
-            JarvisIntent.PreviousTrack -> if (hindi) "pichla gaana" else "play the previous song"
-            JarvisIntent.TellTime -> if (hindi) "time batana" else "check the time"
-            JarvisIntent.TellDate -> if (hindi) "date batana" else "check today's date"
-            JarvisIntent.TellBattery -> if (hindi) "battery check" else "check battery level"
-            is JarvisIntent.LaunchApp -> if (hindi) "${intent.appQuery} kholna" else "open ${intent.appQuery}"
-            is JarvisIntent.CallContact -> if (hindi) "${intent.contactQuery} ko call" else "call ${intent.contactQuery}"
-            is JarvisIntent.PlaySong -> if (hindi) "${intent.songQuery} bajana" else "play ${intent.songQuery}"
+            ThiaIntent.LockScreen -> if (hindi) "screen lock" else "lock the screen"
+            ThiaIntent.WakeScreen -> if (hindi) "screen on" else "wake the screen"
+            ThiaIntent.VolumeUp -> if (hindi) "volume badhana" else "turn the volume up"
+            ThiaIntent.VolumeDown -> if (hindi) "volume kam karna" else "turn the volume down"
+            ThiaIntent.MuteVolume -> if (hindi) "volume mute" else "mute volume"
+            ThiaIntent.PauseMusic -> if (hindi) "music pause" else "pause the music"
+            ThiaIntent.ResumeMusic -> if (hindi) "music chalana" else "play music"
+            ThiaIntent.NextTrack -> if (hindi) "agla gaana" else "skip to the next song"
+            ThiaIntent.PreviousTrack -> if (hindi) "pichla gaana" else "play the previous song"
+            ThiaIntent.TellTime -> if (hindi) "time batana" else "check the time"
+            ThiaIntent.TellDate -> if (hindi) "date batana" else "check today's date"
+            ThiaIntent.TellBattery -> if (hindi) "battery check" else "check battery level"
+            is ThiaIntent.LaunchApp -> if (hindi) "${intent.appQuery} kholna" else "open ${intent.appQuery}"
+            is ThiaIntent.CallContact -> if (hindi) "${intent.contactQuery} ko call" else "call ${intent.contactQuery}"
+            is ThiaIntent.PlaySong -> if (hindi) "${intent.songQuery} bajana" else "play ${intent.songQuery}"
             else -> if (hindi) "yeh command" else "run that command"
         }
     }
 
-    fun canonicalCommandFor(intent: JarvisIntent): String {
+    fun canonicalCommandFor(intent: ThiaIntent): String {
         return when (intent) {
-            JarvisIntent.TellTime -> "what time is it"
-            JarvisIntent.TellDate -> "what is the date"
-            JarvisIntent.TellBattery -> "battery percentage"
-            is JarvisIntent.SetFlashlight -> if (intent.enabled) "turn on flashlight" else "turn off flashlight"
-            is JarvisIntent.CallContact -> "call ${intent.contactQuery}"
-            JarvisIntent.LockScreen -> "lock screen"
-            JarvisIntent.WakeScreen -> "wake screen"
-            JarvisIntent.GoHome -> "go to home screen"
-            JarvisIntent.OpenRecents -> "open recent apps"
-            JarvisIntent.CloseCurrentApp -> "close this app"
-            is JarvisIntent.LaunchApp -> "open ${intent.appQuery}"
-            is JarvisIntent.OpenSystemSettings -> "open ${intent.target.label.lowercase()} settings"
-            is JarvisIntent.AdjustBrightness -> when (intent.action) {
+            ThiaIntent.TellTime -> "what time is it"
+            ThiaIntent.TellDate -> "what is the date"
+            ThiaIntent.TellBattery -> "battery percentage"
+            is ThiaIntent.SetFlashlight -> if (intent.enabled) "turn on flashlight" else "turn off flashlight"
+            is ThiaIntent.CallContact -> "call ${intent.contactQuery}"
+            ThiaIntent.LockScreen -> "lock screen"
+            ThiaIntent.WakeScreen -> "wake screen"
+            ThiaIntent.GoHome -> "go to home screen"
+            ThiaIntent.OpenRecents -> "open recent apps"
+            ThiaIntent.CloseCurrentApp -> "close this app"
+            is ThiaIntent.LaunchApp -> "open ${intent.appQuery}"
+            is ThiaIntent.OpenSystemSettings -> "open ${intent.target.label.lowercase()} settings"
+            is ThiaIntent.AdjustBrightness -> when (intent.action) {
                 BrightnessAction.UP -> "increase brightness"
                 BrightnessAction.DOWN -> "decrease brightness"
                 BrightnessAction.SET -> "set brightness to ${intent.targetPercent ?: 50} percent"
             }
-            is JarvisIntent.SetAlarm -> "set alarm for ${intent.hour24}:${"%02d".format(intent.minute)}"
-            is JarvisIntent.SetTimer -> "set timer for ${intent.durationSeconds} seconds"
-            is JarvisIntent.SetDoNotDisturb -> if (intent.enabled) "turn on do not disturb" else "turn off do not disturb"
-            is JarvisIntent.PlaySong -> "play ${intent.songQuery}"
-            JarvisIntent.PlayLikedSongs -> "play my liked songs"
-            is JarvisIntent.PlayPlaylist -> "play playlist ${intent.playlistQuery}"
-            JarvisIntent.PauseMusic -> "pause music"
-            JarvisIntent.ResumeMusic -> "resume music"
-            JarvisIntent.NextTrack -> "next song"
-            JarvisIntent.PreviousTrack -> "previous song"
-            JarvisIntent.VolumeUp -> "volume up"
-            JarvisIntent.VolumeDown -> "volume down"
-            JarvisIntent.MuteVolume -> "mute volume"
-            JarvisIntent.LikeCurrentSong -> "like this song"
-            JarvisIntent.UnlikeCurrentSong -> "unlike this song"
-            JarvisIntent.OpenPowerMenu -> "open power menu"
-            JarvisIntent.Help -> "help"
+            is ThiaIntent.SetAlarm -> "set alarm for ${intent.hour24}:${"%02d".format(intent.minute)}"
+            is ThiaIntent.SetTimer -> "set timer for ${intent.durationSeconds} seconds"
+            is ThiaIntent.SetDoNotDisturb -> if (intent.enabled) "turn on do not disturb" else "turn off do not disturb"
+            is ThiaIntent.PlaySong -> "play ${intent.songQuery}"
+            ThiaIntent.PlayLikedSongs -> "play my liked songs"
+            is ThiaIntent.PlayPlaylist -> "play playlist ${intent.playlistQuery}"
+            ThiaIntent.PauseMusic -> "pause music"
+            ThiaIntent.ResumeMusic -> "resume music"
+            ThiaIntent.NextTrack -> "next song"
+            ThiaIntent.PreviousTrack -> "previous song"
+            ThiaIntent.VolumeUp -> "volume up"
+            ThiaIntent.VolumeDown -> "volume down"
+            ThiaIntent.MuteVolume -> "mute volume"
+            ThiaIntent.LikeCurrentSong -> "like this song"
+            ThiaIntent.UnlikeCurrentSong -> "unlike this song"
+            ThiaIntent.OpenPowerMenu -> "open power menu"
+            ThiaIntent.Help -> "help"
             else -> ""
         }
     }

@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.jarvisDataStore: DataStore<Preferences> by preferencesDataStore(name = "jarvis_settings")
+private val Context.thiaDataStore: DataStore<Preferences> by preferencesDataStore(name = "thia_settings")
 
 /**
  * Offline wake-word detection backend choice for "Thia".
@@ -56,7 +56,7 @@ enum class ResponseLanguage(val label: String) {
 }
 
 @Immutable
-data class JarvisSettings(
+data class ThiaSettings(
     val onboardingCompleted: Boolean = false,
     val autoStartOnBoot: Boolean = true,
     val wakeWordEnabled: Boolean = true,
@@ -82,9 +82,9 @@ data class JarvisSettings(
 )
 
 /**
- * Reactive DataStore wrapper storing Thia assistant settings locally on device.
+ * Reactive DataStore wrapper storing Thia (Tanmay's Hands-free Intelligent Assistant) settings locally on device.
  */
-class JarvisPreferences(private val context: Context) {
+class ThiaPreferences(private val context: Context) {
 
     private object Keys {
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
@@ -110,7 +110,7 @@ class JarvisPreferences(private val context: Context) {
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
     }
 
-    val settingsFlow: Flow<JarvisSettings> = context.jarvisDataStore.data.map { prefs ->
+    val settingsFlow: Flow<ThiaSettings> = context.thiaDataStore.data.map { prefs ->
         val savedKey = prefs[Keys.PORCUPINE_ACCESS_KEY].orEmpty()
         val envKey = runCatching { BuildConfig.PICOVOICE_ACCESS_KEY }
             .getOrDefault("")
@@ -118,7 +118,7 @@ class JarvisPreferences(private val context: Context) {
             .orEmpty()
         val effectiveKey = savedKey.ifBlank { envKey }
 
-        // Migrate legacy enum names gracefully if upgrading from Jarvis v1
+        // Migrate legacy enum names gracefully if upgrading from an earlier build
         val rawEngine = prefs[Keys.WAKE_WORD_ENGINE]
         val engine = when (rawEngine) {
             "PORCUPINE" -> WakeWordEngineType.PORCUPINE_CUSTOM_THIA
@@ -134,7 +134,7 @@ class JarvisPreferences(private val context: Context) {
         val responseLanguage = ResponseLanguage.entries.find { it.name == prefs[Keys.RESPONSE_LANGUAGE] }
             ?: ResponseLanguage.AUTO_MATCH
 
-        JarvisSettings(
+        ThiaSettings(
             onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
             autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: true,
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: true,
@@ -159,89 +159,89 @@ class JarvisPreferences(private val context: Context) {
         )
     }
 
-    suspend fun getSettingsOnce(): JarvisSettings = settingsFlow.first()
+    suspend fun getSettingsOnce(): ThiaSettings = settingsFlow.first()
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
+        context.thiaDataStore.edit { it[Keys.ONBOARDING_COMPLETED] = completed }
     }
 
     suspend fun setAutoStartOnBoot(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.AUTO_START_ON_BOOT] = enabled }
+        context.thiaDataStore.edit { it[Keys.AUTO_START_ON_BOOT] = enabled }
     }
 
     suspend fun setWakeWordEnabled(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.WAKE_WORD_ENABLED] = enabled }
+        context.thiaDataStore.edit { it[Keys.WAKE_WORD_ENABLED] = enabled }
     }
 
     suspend fun setSpeakWakeReply(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.SPEAK_WAKE_REPLY] = enabled }
+        context.thiaDataStore.edit { it[Keys.SPEAK_WAKE_REPLY] = enabled }
     }
 
     suspend fun setQuietHomeMode(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.QUIET_HOME_MODE] = enabled }
+        context.thiaDataStore.edit { it[Keys.QUIET_HOME_MODE] = enabled }
     }
 
     suspend fun setWakeWordEngine(engine: WakeWordEngineType) {
-        context.jarvisDataStore.edit { it[Keys.WAKE_WORD_ENGINE] = engine.name }
+        context.thiaDataStore.edit { it[Keys.WAKE_WORD_ENGINE] = engine.name }
     }
 
     suspend fun setSpeechEngine(engine: SpeechEngineType) {
-        context.jarvisDataStore.edit { it[Keys.SPEECH_ENGINE] = engine.name }
+        context.thiaDataStore.edit { it[Keys.SPEECH_ENGINE] = engine.name }
     }
 
     suspend fun setSpeechLanguage(language: SpeechLanguage) {
-        context.jarvisDataStore.edit { it[Keys.SPEECH_LANGUAGE] = language.name }
+        context.thiaDataStore.edit { it[Keys.SPEECH_LANGUAGE] = language.name }
     }
 
     suspend fun setResponseLanguage(language: ResponseLanguage) {
-        context.jarvisDataStore.edit { it[Keys.RESPONSE_LANGUAGE] = language.name }
+        context.thiaDataStore.edit { it[Keys.RESPONSE_LANGUAGE] = language.name }
     }
 
     suspend fun setPorcupineAccessKey(key: String) {
-        context.jarvisDataStore.edit { it[Keys.PORCUPINE_ACCESS_KEY] = key.trim() }
+        context.thiaDataStore.edit { it[Keys.PORCUPINE_ACCESS_KEY] = key.trim() }
     }
 
     suspend fun setWakeSensitivity(value: Float) {
-        context.jarvisDataStore.edit { it[Keys.WAKE_SENSITIVITY] = value.coerceIn(0.15f, 0.95f) }
+        context.thiaDataStore.edit { it[Keys.WAKE_SENSITIVITY] = value.coerceIn(0.15f, 0.95f) }
     }
 
     suspend fun setSpeechRate(rate: Float) {
-        context.jarvisDataStore.edit { it[Keys.SPEECH_RATE] = rate.coerceIn(0.6f, 1.6f) }
+        context.thiaDataStore.edit { it[Keys.SPEECH_RATE] = rate.coerceIn(0.6f, 1.6f) }
     }
 
     suspend fun setTtsPitch(pitch: Float) {
-        context.jarvisDataStore.edit { it[Keys.TTS_PITCH] = pitch.coerceIn(0.65f, 1.35f) }
+        context.thiaDataStore.edit { it[Keys.TTS_PITCH] = pitch.coerceIn(0.65f, 1.35f) }
     }
 
     suspend fun setSelectedTtsVoiceName(voiceName: String) {
-        context.jarvisDataStore.edit { it[Keys.SELECTED_TTS_VOICE] = voiceName }
+        context.thiaDataStore.edit { it[Keys.SELECTED_TTS_VOICE] = voiceName }
     }
 
     suspend fun setBatterySaverMode(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.BATTERY_SAVER_MODE] = enabled }
+        context.thiaDataStore.edit { it[Keys.BATTERY_SAVER_MODE] = enabled }
     }
 
     suspend fun setLiteMode(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.LITE_MODE] = enabled }
+        context.thiaDataStore.edit { it[Keys.LITE_MODE] = enabled }
     }
 
     suspend fun setSafeMusicMode(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.SAFE_MUSIC_MODE] = enabled }
+        context.thiaDataStore.edit { it[Keys.SAFE_MUSIC_MODE] = enabled }
     }
 
     suspend fun setAssistantEnabled(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.ASSISTANT_ENABLED] = enabled }
+        context.thiaDataStore.edit { it[Keys.ASSISTANT_ENABLED] = enabled }
     }
 
     suspend fun setAllowOnlineAnswers(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.ALLOW_ONLINE_ANSWERS] = enabled }
+        context.thiaDataStore.edit { it[Keys.ALLOW_ONLINE_ANSWERS] = enabled }
     }
 
     suspend fun setAskBeforeUsingInternet(enabled: Boolean) {
-        context.jarvisDataStore.edit { it[Keys.ASK_BEFORE_USING_INTERNET] = enabled }
+        context.thiaDataStore.edit { it[Keys.ASK_BEFORE_USING_INTERNET] = enabled }
     }
 
     suspend fun setGeminiApiKey(key: String) {
-        context.jarvisDataStore.edit { it[Keys.GEMINI_API_KEY] = key.trim() }
+        context.thiaDataStore.edit { it[Keys.GEMINI_API_KEY] = key.trim() }
     }
 }

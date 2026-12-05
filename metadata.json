@@ -1,6 +1,6 @@
 {
   "name": "Thia",
-  "description": "Offline-first, hands-free Indian Android voice assistant with custom Thia wake word, Indian English & Hinglish recognition, smart app launcher, device controls, custom routines, and Media3 MP3 player.",
+  "description": "Thia (Tanmay's Hands-free Intelligent Assistant) — offline-first, hands-free Indian Android voice assistant with custom Thia wake word, Indian English & Hinglish recognition, smart app launcher, device controls, custom routines, and Media3 MP3 player.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

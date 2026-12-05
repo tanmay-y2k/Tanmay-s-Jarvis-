@@ -43,7 +43,7 @@ import kotlin.coroutines.resume
  *
  * Key guarantees:
  * 1. **Safe music mode (ON by default)**: plays via ONE in-process [ExoPlayer] owned by the app
- *    without depending on [JarvisMusicService] FGS binding, keeping lock-screen / Bluetooth controls
+ *    without depending on [ThiaMusicService] FGS binding, keeping lock-screen / Bluetooth controls
  *    via a best-effort in-process [MediaSession] wrapped in `try/catch`.
  * 2. **RAM-adaptive queue windowing**: never builds MediaItems for an entire multi-thousand-song
  *    library at once (~100 songs on <=3.5 GB devices, dynamically appending chunks as playback nears
@@ -152,7 +152,7 @@ class MusicController(private val context: Context) {
     /**
      * Returns an initialized [Player] on Main thread:
      * - Safe mode ON (default): single in-process [ExoPlayer] + best-effort [MediaSession].
-     * - Safe mode OFF: tries [JarvisMusicService] via [MediaController] (3s timeout), falling back
+     * - Safe mode OFF: tries [ThiaMusicService] via [MediaController] (3s timeout), falling back
      *   to the in-process [ExoPlayer] on any failure or timeout.
      */
     private suspend fun awaitPlayer(): Player? = withContext(Dispatchers.Main.immediate) {
@@ -170,7 +170,7 @@ class MusicController(private val context: Context) {
             return@withContext local
         }
 
-        CrashLogger.logMusicStep("Connecting to JarvisMusicService (Safe mode OFF)...")
+        CrashLogger.logMusicStep("Connecting to ThiaMusicService (Safe mode OFF)...")
         val connectedController = withTimeoutOrNull(3_000L) {
             tryConnectMediaController()
         }
@@ -248,7 +248,7 @@ class MusicController(private val context: Context) {
     private suspend fun tryConnectMediaController(): MediaController? {
         return try {
             val future = controllerFuture ?: run {
-                val sessionToken = SessionToken(context, ComponentName(context, JarvisMusicService::class.java))
+                val sessionToken = SessionToken(context, ComponentName(context, ThiaMusicService::class.java))
                 MediaController.Builder(context.applicationContext, sessionToken).buildAsync().also {
                     controllerFuture = it
                 }
@@ -541,7 +541,7 @@ class MusicController(private val context: Context) {
                 isPlayingNow = true
                 syncStateFromPlayer(player)
                 CrashLogger.logMusicStep(
-                    "playQueue started (${if (activePlayerIsLocal) "in-process ExoPlayer" else "JarvisMusicService"}): \"${songs[startIndex.coerceIn(0, songs.lastIndex)].title}\""
+                    "playQueue started (${if (activePlayerIsLocal) "in-process ExoPlayer" else "ThiaMusicService"}): \"${songs[startIndex.coerceIn(0, songs.lastIndex)].title}\""
                 )
                 true
             }.onFailure { err ->

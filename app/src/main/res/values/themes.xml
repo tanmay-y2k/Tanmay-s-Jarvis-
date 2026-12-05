@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Jarvis" parent="android:Theme.DeviceDefault.NoActionBar">
+    <style name="Theme.Thia" parent="android:Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">#050914</item>
         <item name="android:statusBarColor">#00000000</item>
         <item name="android:navigationBarColor">#00000000</item>

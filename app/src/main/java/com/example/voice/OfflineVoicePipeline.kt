@@ -9,7 +9,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.example.data.prefs.JarvisSettings
+import com.example.data.prefs.ThiaSettings
 import com.example.data.prefs.SpeechEngineType
 import com.example.data.prefs.SpeechLanguage
 import com.example.data.prefs.WakeWordEngineType
@@ -104,7 +104,7 @@ class OfflineVoicePipeline(
     fun recordFalseOrEmptyWake() {
         wakeIsolationFilter.recordFalseOrEmptyWake()
         val adaptive = wakeIsolationFilter.isAdaptiveStrictnessActive()
-        JarvisStateHolder.update {
+        ThiaStateHolder.update {
             if (it.isAdaptiveStrictnessActive == adaptive) it
             else it.copy(isAdaptiveStrictnessActive = adaptive)
         }
@@ -112,7 +112,7 @@ class OfflineVoicePipeline(
 
     fun refreshAdaptiveStrictnessUi() {
         val adaptive = wakeIsolationFilter.isAdaptiveStrictnessActive()
-        JarvisStateHolder.update {
+        ThiaStateHolder.update {
             if (it.isAdaptiveStrictnessActive == adaptive) it
             else it.copy(isAdaptiveStrictnessActive = adaptive)
         }
@@ -149,7 +149,7 @@ class OfflineVoicePipeline(
     }
 
     suspend fun awaitWakeAndCaptureCommand(
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         onWakeDetected: () -> Unit,
         onAmplitude: (Float) -> Unit,
         onPartialTranscript: (String) -> Unit,
@@ -231,7 +231,7 @@ class OfflineVoicePipeline(
         val detected = CompletableDeferred<Boolean>()
         var manager: PorcupineManager? = null
         try {
-            JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
+            ThiaStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
             manager = PorcupineManager.Builder()
                 .setAccessKey(accessKey)
                 .setKeywordPath(ppnPath)
@@ -252,7 +252,7 @@ class OfflineVoicePipeline(
             runCatching { manager?.stop() }
             runCatching { manager?.delete() }
             if (activePorcupine === manager) activePorcupine = null
-            JarvisStateHolder.update { it.copy(isMicActive = false) }
+            ThiaStateHolder.update { it.copy(isMicActive = false) }
         }
     }
 
@@ -287,7 +287,7 @@ class OfflineVoicePipeline(
             var lastPartialText = ""
 
             try {
-                JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
+                ThiaStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
                 audioRecord.startRecording()
 
                 var woke = false
@@ -370,7 +370,7 @@ class OfflineVoicePipeline(
                 runCatching { audioRecord.stop() }
                 runCatching { audioRecord.release() }
                 onAmplitude(0f)
-                JarvisStateHolder.update { it.copy(isMicActive = false) }
+                ThiaStateHolder.update { it.copy(isMicActive = false) }
             }
         }
     }
@@ -396,7 +396,7 @@ class OfflineVoicePipeline(
             var lastPartialText = ""
 
             try {
-                JarvisStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
+                ThiaStateHolder.update { it.copy(isMicActive = true, isWakeWordArmed = true) }
                 audioRecord.startRecording()
                 while (coroutineContext.isActive) {
                     val read = audioRecord.read(rawBuffer, 0, rawBuffer.size)
@@ -454,13 +454,13 @@ class OfflineVoicePipeline(
                 runCatching { audioRecord.stop() }
                 runCatching { audioRecord.release() }
                 onAmplitude(0f)
-                JarvisStateHolder.update { it.copy(isMicActive = false) }
+                ThiaStateHolder.update { it.copy(isMicActive = false) }
             }
         }
     }
 
     suspend fun listenForCommand(
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         onAmplitude: (Float) -> Unit,
         onPartialTranscript: (String) -> Unit,
         onEngineResolved: (String) -> Unit
@@ -477,7 +477,7 @@ class OfflineVoicePipeline(
      * Captures one command utterance and returns N-best recognition candidates with confidence scores.
      */
     suspend fun listenForCommandCandidates(
-        settings: JarvisSettings,
+        settings: ThiaSettings,
         onAmplitude: (Float) -> Unit,
         onPartialTranscript: (String) -> Unit,
         onEngineResolved: (String) -> Unit
@@ -502,7 +502,7 @@ class OfflineVoicePipeline(
             onEngineResolved("Android Offline STT (${settings.speechLanguage.bcp47})")
             clearCommandRingBuffer()
             micMutex.withLock {
-                JarvisStateHolder.update { it.copy(isMicActive = true) }
+                ThiaStateHolder.update { it.copy(isMicActive = true) }
                 runCatching { onCommandCaptureActive(true) }
                 try {
                     androidOfflineStt.listenOnceCandidates(
@@ -512,7 +512,7 @@ class OfflineVoicePipeline(
                     )
                 } finally {
                     runCatching { onCommandCaptureActive(false) }
-                    JarvisStateHolder.update { it.copy(isMicActive = false) }
+                    ThiaStateHolder.update { it.copy(isMicActive = false) }
                 }
             }
         } else if (warmCommandRecognizer != null) {
@@ -545,7 +545,7 @@ class OfflineVoicePipeline(
             smoothedGain = 1.0f
 
             try {
-                JarvisStateHolder.update { it.copy(isMicActive = true) }
+                ThiaStateHolder.update { it.copy(isMicActive = true) }
                 audioRecord.startRecording()
                 captureCommandFromLiveStream(
                     audioRecord = audioRecord,
@@ -562,7 +562,7 @@ class OfflineVoicePipeline(
                 runCatching { audioRecord.stop() }
                 runCatching { audioRecord.release() }
                 onAmplitude(0f)
-                JarvisStateHolder.update { it.copy(isMicActive = false) }
+                ThiaStateHolder.update { it.copy(isMicActive = false) }
             }
         }
     }
@@ -779,8 +779,8 @@ class OfflineVoicePipeline(
         runCatching { activePorcupine?.stop() }
         runCatching { activePorcupine?.delete() }
         activePorcupine = null
-        JarvisStateHolder.update { it.copy(isMicActive = false, isWakeWordArmed = false) }
-        JarvisStateHolder.updateAmplitude(0f)
+        ThiaStateHolder.update { it.copy(isMicActive = false, isWakeWordArmed = false) }
+        ThiaStateHolder.updateAmplitude(0f)
     }
 
     suspend fun releaseAll() {

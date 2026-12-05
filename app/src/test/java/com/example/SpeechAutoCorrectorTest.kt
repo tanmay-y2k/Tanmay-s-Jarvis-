@@ -2,7 +2,7 @@ package com.example
 
 import com.example.nlp.CorrectionVocabulary
 import com.example.nlp.IntentConfidence
-import com.example.nlp.JarvisIntent
+import com.example.nlp.ThiaIntent
 import com.example.nlp.RecognitionCandidate
 import com.example.nlp.SettingsTarget
 import com.example.nlp.SpeechAutoCorrector
@@ -113,7 +113,7 @@ class SpeechAutoCorrectorTest {
         )
 
         val selected = SpeechAutoCorrector.selectBestCandidate(candidates)
-        assertEquals(JarvisIntent.SetFlashlight(false), selected.parsed.intent)
+        assertEquals(ThiaIntent.SetFlashlight(false), selected.parsed.intent)
         assertEquals(IntentConfidence.HIGH, selected.parsed.confidence)
         assertEquals("flashlight off", selected.correctedTranscript)
         assertFalse(selected.wasAutoCorrected)
@@ -124,33 +124,33 @@ class SpeechAutoCorrectorTest {
         val flashRes = SpeechAutoCorrector.selectBestCandidate(
             listOf(RecognitionCandidate("flesh light on karo", 0.80f))
         )
-        assertEquals(JarvisIntent.SetFlashlight(true), flashRes.parsed.intent)
+        assertEquals(ThiaIntent.SetFlashlight(true), flashRes.parsed.intent)
         assertEquals(IntentConfidence.HIGH, flashRes.parsed.confidence)
 
         val lockRes = SpeechAutoCorrector.selectBestCandidate(
             listOf(RecognitionCandidate("lok screen", 0.82f))
         )
-        assertEquals(JarvisIntent.LockScreen, lockRes.parsed.intent)
+        assertEquals(ThiaIntent.LockScreen, lockRes.parsed.intent)
         assertEquals(IntentConfidence.HIGH, lockRes.parsed.confidence)
         assertTrue(lockRes.wasAutoCorrected)
 
         val volRes = SpeechAutoCorrector.selectBestCandidate(
             listOf(RecognitionCandidate("volyum kam karo", 0.78f))
         )
-        assertEquals(JarvisIntent.VolumeDown, volRes.parsed.intent)
+        assertEquals(ThiaIntent.VolumeDown, volRes.parsed.intent)
         assertEquals(IntentConfidence.HIGH, volRes.parsed.confidence)
 
         val btRes = SpeechAutoCorrector.selectBestCandidate(
             listOf(RecognitionCandidate("bleutooth on karo", 0.75f))
         )
-        assertEquals(JarvisIntent.OpenSystemSettings(SettingsTarget.BLUETOOTH), btRes.parsed.intent)
+        assertEquals(ThiaIntent.OpenSystemSettings(SettingsTarget.BLUETOOTH), btRes.parsed.intent)
         assertEquals(IntentConfidence.HIGH, btRes.parsed.confidence)
 
         val waRes = SpeechAutoCorrector.selectBestCandidate(
             listOf(RecognitionCandidate("vatsapp kholo", 0.79f))
         )
-        assertTrue(waRes.parsed.intent is JarvisIntent.LaunchApp)
-        assertEquals("whatsapp", (waRes.parsed.intent as JarvisIntent.LaunchApp).appQuery)
+        assertTrue(waRes.parsed.intent is ThiaIntent.LaunchApp)
+        assertEquals("whatsapp", (waRes.parsed.intent as ThiaIntent.LaunchApp).appQuery)
     }
 
     @Test
@@ -161,7 +161,7 @@ class SpeechAutoCorrectorTest {
                 RecognitionCandidate("turn off flashlight", 0.50f)
             )
         )
-        assertEquals(JarvisIntent.SetFlashlight(true), res.parsed.intent)
+        assertEquals(ThiaIntent.SetFlashlight(true), res.parsed.intent)
         assertEquals(IntentConfidence.HIGH, res.parsed.confidence)
         assertFalse(res.wasAutoCorrected)
     }

@@ -30,7 +30,7 @@ object OnlineKnowledgeClient {
         "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
 
     private const val ASK_SYSTEM_PROMPT =
-        "You are Thia, a friendly voice assistant. Answer in 1 to 3 short spoken sentences, " +
+        "You are Thia (Tanmay's Hands-free Intelligent Assistant), a friendly voice assistant. Answer in 1 to 3 short spoken sentences, " +
             "using the exact same language the user used (Hindi, English, or Hinglish). " +
             "Do not use markdown, asterisks, bullet points, numbered lists, or emojis."
 
@@ -82,7 +82,7 @@ object OnlineKnowledgeClient {
     suspend fun classifyIntentWithGemini(
         rawText: String,
         geminiApiKey: String
-    ): JarvisIntent? {
+    ): ThiaIntent? {
         val cleanKey = geminiApiKey.trim()
         if (cleanKey.isEmpty() || rawText.isBlank()) return null
 
@@ -277,7 +277,7 @@ object OnlineKnowledgeClient {
         }.getOrNull()
     }
 
-    private fun parseStrictIntentJson(rawText: String, originalQuery: String): JarvisIntent? {
+    private fun parseStrictIntentJson(rawText: String, originalQuery: String): ThiaIntent? {
         return runCatching {
             val jsonOnly = rawText
                 .removePrefix("```json")
@@ -286,48 +286,48 @@ object OnlineKnowledgeClient {
                 .trim()
             val obj = JSONObject(jsonOnly)
             when (obj.optString("intent", "UNKNOWN").uppercase()) {
-                "TELL_TIME" -> JarvisIntent.TellTime
-                "TELL_DATE" -> JarvisIntent.TellDate
-                "TELL_BATTERY" -> JarvisIntent.TellBattery
-                "SET_FLASHLIGHT" -> JarvisIntent.SetFlashlight(obj.optBoolean("enabled", true))
-                "LOCK_SCREEN" -> JarvisIntent.LockScreen
-                "WAKE_SCREEN" -> JarvisIntent.WakeScreen
-                "GO_HOME" -> JarvisIntent.GoHome
-                "OPEN_RECENTS" -> JarvisIntent.OpenRecents
-                "CLOSE_APP" -> JarvisIntent.CloseCurrentApp
-                "OPEN_POWER_MENU" -> JarvisIntent.OpenPowerMenu
-                "VOLUME_UP" -> JarvisIntent.VolumeUp
-                "VOLUME_DOWN" -> JarvisIntent.VolumeDown
-                "MUTE_VOLUME" -> JarvisIntent.MuteVolume
-                "PAUSE_MUSIC" -> JarvisIntent.PauseMusic
-                "RESUME_MUSIC" -> JarvisIntent.ResumeMusic
-                "NEXT_TRACK" -> JarvisIntent.NextTrack
-                "PREVIOUS_TRACK" -> JarvisIntent.PreviousTrack
-                "PLAY_LIKED_SONGS" -> JarvisIntent.PlayLikedSongs
-                "LIKE_SONG" -> JarvisIntent.LikeCurrentSong
-                "BRIGHTNESS_UP" -> JarvisIntent.AdjustBrightness(BrightnessAction.UP)
-                "BRIGHTNESS_DOWN" -> JarvisIntent.AdjustBrightness(BrightnessAction.DOWN)
-                "BRIGHTNESS_SET" -> JarvisIntent.AdjustBrightness(
+                "TELL_TIME" -> ThiaIntent.TellTime
+                "TELL_DATE" -> ThiaIntent.TellDate
+                "TELL_BATTERY" -> ThiaIntent.TellBattery
+                "SET_FLASHLIGHT" -> ThiaIntent.SetFlashlight(obj.optBoolean("enabled", true))
+                "LOCK_SCREEN" -> ThiaIntent.LockScreen
+                "WAKE_SCREEN" -> ThiaIntent.WakeScreen
+                "GO_HOME" -> ThiaIntent.GoHome
+                "OPEN_RECENTS" -> ThiaIntent.OpenRecents
+                "CLOSE_APP" -> ThiaIntent.CloseCurrentApp
+                "OPEN_POWER_MENU" -> ThiaIntent.OpenPowerMenu
+                "VOLUME_UP" -> ThiaIntent.VolumeUp
+                "VOLUME_DOWN" -> ThiaIntent.VolumeDown
+                "MUTE_VOLUME" -> ThiaIntent.MuteVolume
+                "PAUSE_MUSIC" -> ThiaIntent.PauseMusic
+                "RESUME_MUSIC" -> ThiaIntent.ResumeMusic
+                "NEXT_TRACK" -> ThiaIntent.NextTrack
+                "PREVIOUS_TRACK" -> ThiaIntent.PreviousTrack
+                "PLAY_LIKED_SONGS" -> ThiaIntent.PlayLikedSongs
+                "LIKE_SONG" -> ThiaIntent.LikeCurrentSong
+                "BRIGHTNESS_UP" -> ThiaIntent.AdjustBrightness(BrightnessAction.UP)
+                "BRIGHTNESS_DOWN" -> ThiaIntent.AdjustBrightness(BrightnessAction.DOWN)
+                "BRIGHTNESS_SET" -> ThiaIntent.AdjustBrightness(
                     BrightnessAction.SET,
                     obj.optInt("percent", 50).coerceIn(5, 100)
                 )
-                "DND" -> JarvisIntent.SetDoNotDisturb(obj.optBoolean("enabled", true))
+                "DND" -> ThiaIntent.SetDoNotDisturb(obj.optBoolean("enabled", true))
                 "OPEN_SETTINGS" -> {
                     val target = runCatching {
                         SettingsTarget.valueOf(obj.optString("target", "MAIN").uppercase())
                     }.getOrDefault(SettingsTarget.MAIN)
-                    JarvisIntent.OpenSystemSettings(target)
+                    ThiaIntent.OpenSystemSettings(target)
                 }
                 "LAUNCH_APP" -> obj.optString("query", "").trim()
-                    .takeIf { it.isNotEmpty() }?.let { JarvisIntent.LaunchApp(it) }
+                    .takeIf { it.isNotEmpty() }?.let { ThiaIntent.LaunchApp(it) }
                 "CALL_CONTACT" -> obj.optString("query", "").trim()
-                    .takeIf { it.isNotEmpty() }?.let { JarvisIntent.CallContact(it) }
+                    .takeIf { it.isNotEmpty() }?.let { ThiaIntent.CallContact(it) }
                 "PLAY_SONG" -> obj.optString("query", "").trim()
-                    .takeIf { it.isNotEmpty() }?.let { JarvisIntent.PlaySong(it) }
+                    .takeIf { it.isNotEmpty() }?.let { ThiaIntent.PlaySong(it) }
                 "PLAY_PLAYLIST" -> obj.optString("query", "").trim()
-                    .takeIf { it.isNotEmpty() }?.let { JarvisIntent.PlayPlaylist(it) }
-                "SET_TIMER" -> JarvisIntent.SetTimer(obj.optInt("seconds", 60).coerceAtLeast(1))
-                "ASK_AI" -> JarvisIntent.AskAi(originalQuery)
+                    .takeIf { it.isNotEmpty() }?.let { ThiaIntent.PlayPlaylist(it) }
+                "SET_TIMER" -> ThiaIntent.SetTimer(obj.optInt("seconds", 60).coerceAtLeast(1))
+                "ASK_AI" -> ThiaIntent.AskAi(originalQuery)
                 else -> null
             }
         }.getOrNull()
